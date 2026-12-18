@@ -161,7 +161,7 @@ jobs:
           $version = (Select-String -Path appli\Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           $numero = "${{ github.run_number }}"
           # Rien de l'essai ne part dans le zip : ni réglages, ni données du navigateur intégré.
-          Remove-Item paquet\Goulot\reglages.json, paquet\Goulot\reglages.tmp, paquet\Goulot\goulot-erreur.txt -ErrorAction SilentlyContinue
+          Remove-Item paquet\Goulot\reglages.json, paquet\Goulot\reglages.tmp, paquet\Goulot\goulot-erreur.txt, paquet\Goulot\fenetre-dans-le-profil.txt -ErrorAction SilentlyContinue
           Remove-Item paquet\Goulot\donnees -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"

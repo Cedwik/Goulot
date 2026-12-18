@@ -295,6 +295,18 @@ fn masquer(app: &AppHandle) {
     i.lignes.clear();
 }
 
+/// Peut-on vraiment créer des fichiers dans ce dossier ? (Un antivirus ou un
+/// réglage de Windows peut l'interdire, même à un administrateur.)
+fn dossier_utilisable(dossier: &Path) -> bool {
+    if std::fs::create_dir_all(dossier).is_err() {
+        return false;
+    }
+    let essai = dossier.join("essai.tmp");
+    let reussi = std::fs::write(&essai, b"essai").is_ok();
+    let _ = std::fs::remove_file(&essai);
+    reussi
+}
+
 fn fenetre_de(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(FENETRE).or_else(|| app.get_webview_window(FENETRE_DE_SECOURS))
 }
@@ -319,8 +331,23 @@ fn installer(app: &mut tauri::App, dossier: &Path, reduit: bool) -> tauri::Resul
     // Goulot, que seul un administrateur peut modifier. Si le navigateur le
     // refuse (dossier protégé par un antivirus, par exemple), on se rabat sur
     // l'emplacement habituel, dans le profil de l'utilisateur.
-    let fenetre = creer_fenetre(app, FENETRE, Some(dossier.join("donnees")))
-        .or_else(|_| creer_fenetre(app, FENETRE_DE_SECOURS, None));
+    let donnees = dossier.join("donnees");
+    let marque = dossier.join("fenetre-dans-le-profil.txt");
+    let fenetre = if !marque.exists() && dossier_utilisable(&donnees) {
+        creer_fenetre(app, FENETRE, Some(donnees)).or_else(|_| {
+            // On s'en souvient : le navigateur affiche son propre message d'erreur
+            // avant d'échouer, inutile de le revoir à chaque lancement.
+            let _ = std::fs::write(
+                &marque,
+                "Le composant WebView2 de Windows a refusé le dossier « donnees » de Goulot.\r\n\
+                 Les fichiers de la fenêtre sont donc rangés dans votre profil (%LOCALAPPDATA%\\be.albatapp.goulot).\r\n\
+                 Supprimez ce fichier pour que Goulot réessaie le dossier « donnees ».\r\n",
+            );
+            creer_fenetre(app, FENETRE_DE_SECOURS, None)
+        })
+    } else {
+        creer_fenetre(app, FENETRE, None)
+    };
     if let Err(erreur) = &fenetre {
         boite(&format!(
             "Goulot n'a pas pu ouvrir sa fenêtre : le composant « Microsoft Edge WebView2 » de Windows \
