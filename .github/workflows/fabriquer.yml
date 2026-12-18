@@ -129,6 +129,27 @@ jobs:
           if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt de Goulot" }
           exit 0
 
+      - name: Fenêtre de secours (dossier de données refusé)
+        run: |
+          # Un fichier à la place du dossier « donnees » : le navigateur intégré ne peut pas s'y installer.
+          Remove-Item paquet\Goulot\donnees -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item paquet\Goulot\goulot-erreur.txt -ErrorAction SilentlyContinue
+          "obstacle" | Out-File -Encoding ascii paquet\Goulot\donnees
+          $goulot = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru
+          Start-Sleep -Seconds 10
+          $fenetre = (Get-Process -Id $goulot.Id -ErrorAction SilentlyContinue).MainWindowTitle
+          "titre de la fenêtre : '$fenetre'"
+          Get-Content paquet\Goulot\goulot-erreur.txt -Encoding utf8 -ErrorAction SilentlyContinue
+          if ($goulot.HasExited) { throw "goulot.exe s'est arrêté (code $($goulot.ExitCode))" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+          $image.Save("$PWD\apercu-secours.png")
+          Stop-Process -Id $goulot.Id -Force
+          Remove-Item paquet\Goulot\donnees -Force
+          if ($fenetre -ne "Goulot") { throw "la fenêtre de secours ne s'est pas ouverte" }
+
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,7 +162,9 @@ jobs:
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
           $fichiers = @("Goulot-$version.zip")
-          if (Test-Path apercu-principale.png) { $fichiers += "apercu-principale.png" }
+          foreach ($image in "apercu-principale.png", "apercu-secours.png") {
+            if (Test-Path $image) { $fichiers += $image }
+          }
           gh release create "v$version-construction-$numero" @fichiers `
             --target "${{ github.sha }}" `
             --title "Goulot $version (construction n° $numero)" `

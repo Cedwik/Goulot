@@ -31,6 +31,8 @@ use moteur::Moteur;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FENETRE: &str = "principale";
+/// Seconde tentative, quand le navigateur intégré refuse le dossier de données de Goulot.
+const FENETRE_DE_SECOURS: &str = "secours";
 /// Nom réservé, dans les demandes de l'interface, à la limite du PC entier.
 const PC: &str = "*";
 
@@ -274,7 +276,7 @@ fn montrer(app: &AppHandle) {
             i.erreur = Some(message);
         }
     }
-    if let Some(f) = app.get_webview_window(FENETRE) {
+    if let Some(f) = fenetre_de(app) {
         let _ = f.unminimize();
         let _ = f.show();
         let _ = f.set_focus();
@@ -283,7 +285,7 @@ fn montrer(app: &AppHandle) {
 
 /// Cache la fenêtre : les limites continuent d'agir, le comptage s'arrête.
 fn masquer(app: &AppHandle) {
-    if let Some(f) = app.get_webview_window(FENETRE) {
+    if let Some(f) = fenetre_de(app) {
         let _ = f.hide();
     }
     let partage = app.state::<Partage>();
@@ -293,19 +295,40 @@ fn masquer(app: &AppHandle) {
     i.lignes.clear();
 }
 
-fn installer(app: &mut tauri::App, dossier: &Path, reduit: bool) -> tauri::Result<()> {
-    // Les fichiers du navigateur intégré restent dans le dossier de Goulot, que
-    // seul un administrateur peut modifier, et non dans le profil de l'utilisateur.
-    WebviewWindowBuilder::new(app, FENETRE, WebviewUrl::App("index.html".into()))
+fn fenetre_de(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window(FENETRE).or_else(|| app.get_webview_window(FENETRE_DE_SECOURS))
+}
+
+fn creer_fenetre(app: &tauri::App, etiquette: &str, donnees: Option<PathBuf>) -> tauri::Result<WebviewWindow> {
+    let mut fenetre = WebviewWindowBuilder::new(app, etiquette, WebviewUrl::App("index.html".into()))
         .title("Goulot")
         .inner_size(1152.0, 724.0)
         .min_inner_size(900.0, 560.0)
         .center()
         .decorations(false)
         .shadow(true)
-        .visible(false)
-        .data_directory(dossier.join("donnees"))
-        .build()?;
+        .visible(false);
+    if let Some(donnees) = donnees {
+        fenetre = fenetre.data_directory(donnees);
+    }
+    fenetre.build()
+}
+
+fn installer(app: &mut tauri::App, dossier: &Path, reduit: bool) -> tauri::Result<()> {
+    // Les fichiers du navigateur intégré vont de préférence dans le dossier de
+    // Goulot, que seul un administrateur peut modifier. Si le navigateur le
+    // refuse (dossier protégé par un antivirus, par exemple), on se rabat sur
+    // l'emplacement habituel, dans le profil de l'utilisateur.
+    let fenetre = creer_fenetre(app, FENETRE, Some(dossier.join("donnees")))
+        .or_else(|_| creer_fenetre(app, FENETRE_DE_SECOURS, None));
+    if let Err(erreur) = &fenetre {
+        boite(&format!(
+            "Goulot n'a pas pu ouvrir sa fenêtre : le composant « Microsoft Edge WebView2 » de Windows \
+             a refusé de démarrer.\n\nÀ essayer : placer le dossier Goulot dans C:\\Program Files, \
+             ou autoriser goulot.exe dans l'antivirus.\n\nDétail : {erreur}"
+        ));
+    }
+    fenetre?;
 
     let ouvrir = MenuItem::with_id(app, "ouvrir", "Ouvrir Goulot", true, None::<&str>)?;
     let quitter = MenuItem::with_id(app, "quitter", "Quitter Goulot", true, None::<&str>)?;

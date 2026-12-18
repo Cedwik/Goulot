@@ -12,6 +12,8 @@ un programme précis (Steam, un navigateur, LM Studio…) ou le PC entier.
 
 Les fichiers `goulot.exe`, `WinDivert.dll` et `WinDivert64.sys` doivent rester ensemble.
 Goulot crée à côté d'eux `reglages.json` (vos limites) et un dossier `donnees` (fichiers de sa fenêtre).
+Si Windows ou l'antivirus refuse ce dossier, les fichiers de la fenêtre vont dans votre profil
+(`%LOCALAPPDATA%\be.albatapp.goulot`).
 Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 
 ## Utilisation
