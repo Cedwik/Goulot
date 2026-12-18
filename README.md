@@ -75,6 +75,7 @@ dossier. Le pilote se décharge à la fermeture (au plus tard au redémarrage de
 - `appli/` : la partie Windows (pilote, moteur, fenêtre Tauri) et `appli/ui/`, la page de la fenêtre.
 - `appli/essais/voir.py` : contrôle de la page dans Chrome avec un faux moteur
   (`python3 appli/essais/voir.py <dossier des captures>`).
+- `pilote/` : les deux fichiers officiels de WinDivert 2.2.2, non modifiés, et leurs empreintes.
 - GitHub fabrique `goulot.exe` à chaque envoi sur `main`, vérifie l'empreinte de WinDivert, bride pour
   de bon un téléchargement (un programme, puis le PC entier), essaie le lancement avec Windows,
   photographie la vraie fenêtre, puis publie le zip dans « Releases ».
