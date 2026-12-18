@@ -37,7 +37,7 @@ jobs:
 
       - name: WinDivert officiel, empreinte vérifiée
         run: |
-          curl.exe -sSL -o wd.zip https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip
+          curl.exe -sSL --retry 5 --retry-all-errors --retry-delay 4 -o wd.zip https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip
           $empreinte = (Get-FileHash wd.zip -Algorithm SHA256).Hash.ToLower()
           if ($empreinte -ne $env:WINDIVERT_SHA256) { throw "WinDivert : empreinte inattendue ($empreinte)" }
           Expand-Archive wd.zip -DestinationPath wd
