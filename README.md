@@ -20,6 +20,9 @@ Cliquer sur l'icône (carré avec une flèche vers le bas) :
   de 1 à 50 Mo/s. Régler à la souris ou aux flèches du clavier, puis **Appliquer**.
 - Les programmes limités apparaissent en haut du menu, avec leur limite et leur débit du moment.
   **Changer la limite…** rouvre le curseur, **Sans limite** retire la limite.
+- **Débits en direct…** : une fenêtre qui montre, seconde par seconde, le téléchargement et
+  l'envoi de chaque programme, les plus gourmands en haut. Un double-clic sur une ligne ouvre
+  le curseur pour ce programme.
 - **Quitter Goulot** rend tout le débit à tout le monde.
 
 L'icône est orange quand au moins une limite agit, grise sinon.
@@ -34,13 +37,17 @@ Une valeur hors du curseur peut y être écrite à la main (en Ko/s, de 10 à 1 
 - Une connexion ouverte à l'instant peut échapper à la limite pendant une fraction de seconde.
 - Tant qu'une limite existe, tout le trafic entrant passe par Goulot : sur une fibre très rapide,
   le débit des programmes non limités peut baisser. Sans aucune limite, Goulot ne touche à rien.
+- Tant que « Débits en direct » est ouverte, Goulot reçoit une copie de chaque paquet pour compter
+  les octets ; il n'en retient aucun et n'en garde rien. Fenêtre fermée, le comptage s'arrête.
+- Dans cette fenêtre, un programme limité affiche le débit réellement laissé passer.
 - Seul le téléchargement est limité, pas l'envoi. Les échanges internes au PC ne sont pas touchés.
 - Goulot ne se lance pas tout seul au démarrage de Windows.
 
 ## Sécurité
 
 - Goulot n'ouvre aucun port, ne contacte aucun serveur et n'enregistre rien du trafic :
-  il lit seulement le protocole et le port de chaque paquet pour savoir à quel programme il va.
+  il lit seulement le protocole, les ports et la taille de chaque paquet, pour savoir à quel
+  programme il appartient et combien il pèse.
 - Le bridage du téléchargement exige un pilote réseau. Goulot utilise
   [WinDivert 2.2.2](https://github.com/basil00/WinDivert), libre (LGPL) et signé.
   Avant de le charger, Goulot vérifie l'empreinte SHA-256 des deux fichiers ; s'ils ont été

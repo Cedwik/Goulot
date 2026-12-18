@@ -22,6 +22,13 @@ const EMPREINTE_SYS: &str = "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03
 
 /// Paquets entrants, hors échanges internes au PC, TCP et UDP seulement.
 const FILTRE: &CStr = c"inbound and !loopback and (tcp or udp)";
+/// Pour compter les débits : les deux sens.
+const FILTRE_ECOUTE: &CStr = c"!loopback and (tcp or udp)";
+/// Copie des paquets, sans les retenir ni pouvoir en envoyer.
+const DRAPEAUX_ECOUTE: u64 = 0x0001 | 0x0004;
+/// L'écoute passe avant le bridage : elle voit chaque paquet une seule fois,
+/// à son arrivée, et jamais ceux que le bridage relâche ensuite.
+const PRIORITE_ECOUTE: i16 = 100;
 
 /// Plus grand paquet que WinDivert peut remettre (WINDIVERT_MTU_MAX).
 pub const PAQUET_MAX: usize = 40 + 0xFFFF;
@@ -44,6 +51,11 @@ const _: () = assert!(std::mem::size_of::<Adresse>() == 80);
 impl Adresse {
     pub fn vide() -> Self {
         Adresse { horodatage: 0, drapeaux: 0, reserve: 0, donnees: [0; 64] }
+    }
+
+    /// Le paquet quitte le PC (champ « Outbound » de WINDIVERT_ADDRESS).
+    pub fn sortant(&self) -> bool {
+        self.drapeaux & (1 << 17) != 0
     }
 }
 
@@ -132,7 +144,16 @@ impl Divert {
 
     /// Installe le pilote si besoin et commence à retenir les paquets entrants.
     pub fn ouvrir(&self) -> Result<Poignee, String> {
-        let p = unsafe { (self.ouvrir)(FILTRE.as_ptr(), COUCHE_RESEAU, 0, 0) };
+        self.ouvrir_avec(FILTRE, 0, 0)
+    }
+
+    /// Installe le pilote si besoin et reçoit une copie de chaque paquet, dans les deux sens.
+    pub fn ouvrir_ecoute(&self) -> Result<Poignee, String> {
+        self.ouvrir_avec(FILTRE_ECOUTE, PRIORITE_ECOUTE, DRAPEAUX_ECOUTE)
+    }
+
+    fn ouvrir_avec(&self, filtre: &CStr, priorite: i16, drapeaux: u64) -> Result<Poignee, String> {
+        let p = unsafe { (self.ouvrir)(filtre.as_ptr(), COUCHE_RESEAU, priorite, drapeaux) };
         if p.is_null() || p as isize == -1 {
             let code = unsafe { GetLastError() };
             let raison = match code {

@@ -1,6 +1,7 @@
 //! Partie Windows de Goulot : démarrage, réglages sur le disque, mode d'essai.
 
 mod curseur;
+mod direct;
 mod divert;
 mod icone;
 mod moteur;
@@ -100,6 +101,19 @@ pub fn principal() {
         unsafe { curseur::demander("steam.exe", Some(12_000)) };
         return;
     }
+    if arguments.get(1).map(String::as_str) == Some("--apercu-direct") {
+        // Montre seulement « Débits en direct », sans limite ni réglages enregistrés.
+        if let Ok(divert) = Divert::charger(&dossier) {
+            let appli = Appli {
+                moteur: Moteur::nouveau(divert),
+                reglages: Reglages::default(),
+                chemin: dossier.join("apercu.json"),
+                erreur: None,
+            };
+            icone::boucle(appli, true);
+        }
+        return;
+    }
     if deja_lance() {
         boite("Goulot est déjà lancé : son icône est près de l'horloge.");
         return;
@@ -118,7 +132,7 @@ pub fn principal() {
     if let Some(message) = &erreur {
         boite(message);
     }
-    icone::boucle(Appli { moteur, reglages, chemin, erreur });
+    icone::boucle(Appli { moteur, reglages, chemin, erreur }, false);
 }
 
 /// Mode d'essai, sans icône, pour la vérification automatique :

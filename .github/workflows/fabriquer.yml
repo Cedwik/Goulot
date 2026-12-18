@@ -82,20 +82,40 @@ jobs:
           Stop-Process -Id $icone.Id -Force
           "goulot.exe tournait toujours après 6 secondes"
 
-      - name: Aperçu de la fenêtre à curseur (capture d'écran)
+      - name: Aperçus des fenêtres (captures d'écran)
         continue-on-error: true
         run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Capturer($fichier) {
+            $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+            $dessin = [System.Drawing.Graphics]::FromImage($image)
+            $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+            $image.Save("$PWD\$fichier")
+            "$fichier : $($ecran.Width) x $($ecran.Height)"
+          }
           $apercu = Start-Process -FilePath paquet\Goulot\goulot.exe -ArgumentList "--apercu" -PassThru
           Start-Sleep -Seconds 4
           if ($apercu.HasExited) { throw "la fenêtre à curseur s'est fermée toute seule" }
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
-          $dessin = [System.Drawing.Graphics]::FromImage($image)
-          $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
-          $image.Save("$PWD\apercu-curseur.png")
+          Capturer "apercu-curseur.png"
           Stop-Process -Id $apercu.Id -Force
-          "capture de $($ecran.Width) x $($ecran.Height)"
+
+          # Débits en direct, pendant un vrai téléchargement et un vrai envoi.
+          $direct = Start-Process -FilePath paquet\Goulot\goulot.exe -ArgumentList "--apercu-direct" -PassThru
+          Start-Sleep -Seconds 3
+          $reception = Start-Process curl.exe -PassThru -WindowStyle Hidden `
+            -ArgumentList "-s", "-o", "NUL", "--max-time", "12", $env:GROS_FICHIER
+          Start-Sleep -Seconds 5
+          if ($direct.HasExited) { throw "la fenêtre des débits s'est fermée toute seule" }
+          Capturer "apercu-direct.png"
+          Stop-Process -Id $direct.Id -Force
+          Stop-Process -Id $reception.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          # Le réseau doit rester intact après l'arrêt brutal de l'écoute.
+          $apres = [double](& curl.exe -s -o NUL -w "%{speed_download}" --max-time 5 $env:GROS_FICHIER)
+          "Après l'écoute : $apres octets/s"
+          if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'écoute" }
+          exit 0
 
       - name: Publication
         env:
@@ -106,7 +126,9 @@ jobs:
           Remove-Item paquet\Goulot\reglages.json -ErrorAction SilentlyContinue
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
           $fichiers = @("Goulot-$version.zip")
-          if (Test-Path apercu-curseur.png) { $fichiers += "apercu-curseur.png" }
+          foreach ($image in "apercu-curseur.png", "apercu-direct.png") {
+            if (Test-Path $image) { $fichiers += $image }
+          }
           gh release create "v$version-construction-$numero" @fichiers `
             --target "${{ github.sha }}" `
             --title "Goulot $version (construction n° $numero)" `

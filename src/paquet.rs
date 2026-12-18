@@ -7,15 +7,20 @@ pub enum Proto {
     Udp,
 }
 
-/// Pour un paquet entrant, le port de destination est le port local,
-/// celui qui appartient à un programme du PC.
+/// Protocole, port de départ et port d'arrivée d'un paquet IP.
 /// `None` : paquet illisible, autre protocole, ou fragment sans en-tête de transport.
-pub fn destination(p: &[u8]) -> Option<(Proto, u16)> {
+pub fn extremites(p: &[u8]) -> Option<(Proto, u16, u16)> {
     match p.first()? >> 4 {
         4 => v4(p),
         6 => v6(p),
         _ => None,
     }
+}
+
+/// Pour un paquet entrant, le port de destination est le port local,
+/// celui qui appartient à un programme du PC.
+pub fn destination(p: &[u8]) -> Option<(Proto, u16)> {
+    extremites(p).map(|(proto, _, arrivee)| (proto, arrivee))
 }
 
 fn proto(n: u8) -> Option<Proto> {
@@ -26,12 +31,12 @@ fn proto(n: u8) -> Option<Proto> {
     }
 }
 
-fn port(p: &[u8], debut: usize) -> Option<u16> {
-    let o = p.get(debut + 2..debut + 4)?;
-    Some(u16::from_be_bytes([o[0], o[1]]))
+fn ports(p: &[u8], debut: usize) -> Option<(u16, u16)> {
+    let o = p.get(debut..debut + 4)?;
+    Some((u16::from_be_bytes([o[0], o[1]]), u16::from_be_bytes([o[2], o[3]])))
 }
 
-fn v4(p: &[u8]) -> Option<(Proto, u16)> {
+fn v4(p: &[u8]) -> Option<(Proto, u16, u16)> {
     if p.len() < 20 {
         return None;
     }
@@ -44,10 +49,11 @@ fn v4(p: &[u8]) -> Option<(Proto, u16)> {
         return None;
     }
     let pr = proto(p[9])?;
-    Some((pr, port(p, entete)?))
+    let (depart, arrivee) = ports(p, entete)?;
+    Some((pr, depart, arrivee))
 }
 
-fn v6(p: &[u8]) -> Option<(Proto, u16)> {
+fn v6(p: &[u8]) -> Option<(Proto, u16, u16)> {
     if p.len() < 40 {
         return None;
     }
@@ -56,7 +62,10 @@ fn v6(p: &[u8]) -> Option<(Proto, u16)> {
     // Au plus 8 en-têtes d'extension : au-delà, on laisse passer sans limiter.
     for _ in 0..8 {
         match suivant {
-            6 | 17 => return Some((proto(suivant)?, port(p, pos)?)),
+            6 | 17 => {
+                let (depart, arrivee) = ports(p, pos)?;
+                return Some((proto(suivant)?, depart, arrivee));
+            }
             0 | 43 | 60 => {
                 let e = p.get(pos..pos + 2)?;
                 suivant = e[0];
@@ -103,6 +112,14 @@ mod tests {
     fn ipv4_tcp_et_udp() {
         assert_eq!(destination(&ipv4(6, 50123, 0)), Some((Proto::Tcp, 50123)));
         assert_eq!(destination(&ipv4(17, 443, 0)), Some((Proto::Udp, 443)));
+    }
+
+    #[test]
+    fn deux_extremites() {
+        // Les paquets d'essai partent du port 443 (0x01bb).
+        assert_eq!(extremites(&ipv4(6, 50123, 0)), Some((Proto::Tcp, 443, 50123)));
+        let tcp = [0x01, 0xbb, 0xc3, 0x50, 0, 0, 0, 0];
+        assert_eq!(extremites(&ipv6(17, &tcp)), Some((Proto::Udp, 443, 50000)));
     }
 
     #[test]

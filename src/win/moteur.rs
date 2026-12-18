@@ -7,6 +7,10 @@
 //! - « relevé » met à jour la correspondance port → programme.
 //!
 //! Sans aucune limite, le pilote est fermé : Goulot ne touche plus au réseau.
+//!
+//! Quand la fenêtre « Débits en direct » est ouverte, un fil « écoute » reçoit
+//! en plus une copie de chaque paquet, dans les deux sens, pour compter les
+//! octets de chaque programme. Il ne retient rien et s'arrête avec la fenêtre.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +18,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use goulot::paquet::{destination, Proto};
+use goulot::debits::Cumuls;
+use goulot::paquet::{destination, extremites, Proto};
 use goulot::seau::{Seau, ILLIMITE};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
@@ -37,6 +42,10 @@ struct Etat {
     connus: HashSet<(Proto, u16)>,
     /// programmes qui ont une connexion ouverte
     applis: BTreeSet<String>,
+    /// propriétaire de chaque port connu
+    proprietaires: HashMap<(Proto, u16), String>,
+    /// octets reçus et envoyés par programme depuis le début de l'écoute
+    cumuls: Cumuls,
 }
 
 #[derive(Default)]
@@ -55,10 +64,17 @@ struct Session {
     autres: Vec<JoinHandle<()>>,
 }
 
+struct Ecoute {
+    poignee: Poignee,
+    fin: Arc<AtomicBool>,
+    fils: Vec<JoinHandle<()>>,
+}
+
 pub struct Moteur {
     divert: Arc<Divert>,
     partage: Arc<Partage>,
     session: Option<Session>,
+    ecoute: Option<Ecoute>,
 }
 
 /// Un fil qui s'est arrêté sur une erreur ne doit pas bloquer les autres.
@@ -68,7 +84,7 @@ fn verrou<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Moteur {
     pub fn nouveau(divert: Divert) -> Moteur {
-        Moteur { divert: Arc::new(divert), partage: Arc::default(), session: None }
+        Moteur { divert: Arc::new(divert), partage: Arc::default(), session: None, ecoute: None }
     }
 
     /// Met en place les limites (programme → Ko/s). Démarre ou arrête le pilote au besoin.
@@ -113,6 +129,45 @@ impl Moteur {
         verrou(&self.partage.etat).seaux.get(nom).map_or((0, 0), |s| s.bilan())
     }
 
+    /// Met en route ou arrête le comptage des débits de tous les programmes.
+    pub fn surveiller(&mut self, actif: bool) -> Result<(), String> {
+        if !actif {
+            if let Some(e) = self.ecoute.take() {
+                e.fin.store(true, Ordering::SeqCst);
+                self.divert.couper_reception(e.poignee);
+                for fil in e.fils {
+                    let _ = fil.join();
+                }
+                self.divert.fermer(e.poignee);
+            }
+            return Ok(());
+        }
+        if self.ecoute.is_some() {
+            return Ok(());
+        }
+        let poignee = self.divert.ouvrir_ecoute()?;
+        verrou(&self.partage.etat).cumuls.clear();
+        relever(&self.partage);
+        let fin = Arc::new(AtomicBool::new(false));
+        let (d, p, f) = (self.divert.clone(), self.partage.clone(), fin.clone());
+        let ecoute = std::thread::spawn(move || fil_ecoute(&d, poignee, &p, &f));
+        let (p, f) = (self.partage.clone(), fin.clone());
+        let releve = std::thread::spawn(move || fil_releve(&p, &f));
+        self.ecoute = Some(Ecoute { poignee, fin, fils: vec![ecoute, releve] });
+        Ok(())
+    }
+
+    /// Compteurs du moment (octets reçus et envoyés par programme).
+    pub fn cumuls(&self) -> Cumuls {
+        verrou(&self.partage.etat).cumuls.clone()
+    }
+
+    /// Arrête tout : bridage et comptage.
+    pub fn fermer(&mut self) {
+        let _ = self.surveiller(false);
+        self.arreter();
+    }
+
     fn demarrer(&mut self) -> Result<(), String> {
         let poignee = self.divert.ouvrir()?;
         // Réveils précis à la milliseconde, pour un débit régulier.
@@ -154,7 +209,7 @@ impl Moteur {
 
 impl Drop for Moteur {
     fn drop(&mut self) {
-        self.arreter();
+        self.fermer();
     }
 }
 
@@ -172,9 +227,11 @@ fn relever(partage: &Partage) {
     e.cibles.clear();
     e.connus.clear();
     e.applis.clear();
+    e.proprietaires.clear();
     for (proto, port, pid) in lignes {
         e.connus.insert((proto, port));
         if let Some(Some(nom)) = noms.get(&pid) {
+            e.proprietaires.insert((proto, port), nom.clone());
             if e.limites.contains_key(nom) {
                 e.cibles.insert((proto, port), nom.clone());
             }
@@ -251,6 +308,49 @@ fn retenir(partage: &Partage, paquet: &[u8], adresse: &Adresse) -> Sort {
         partage.reveil.notify_all();
     }
     Sort::Retenu
+}
+
+/// Compte les octets de chaque programme à partir des copies de paquets.
+fn fil_ecoute(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &AtomicBool) {
+    let mut tampon = vec![0u8; PAQUET_MAX];
+    let mut echecs = 0u32;
+    loop {
+        let mut adresse = Adresse::vide();
+        let Some(n) = divert.recevoir(poignee, &mut tampon, &mut adresse) else {
+            if fin.load(Ordering::SeqCst) {
+                break;
+            }
+            echecs += 1;
+            if echecs > 1000 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        echecs = 0;
+        let Some((proto, depart, arrivee)) = extremites(&tampon[..n]) else { continue };
+        // Le port local est celui de départ pour un envoi, d'arrivée pour une réception.
+        let sortant = adresse.sortant();
+        let cle = (proto, if sortant { depart } else { arrivee });
+        let mut e = verrou(&partage.etat);
+        let e = &mut *e;
+        let Some(nom) = e.proprietaires.get(&cle) else {
+            if !e.connus.contains(&cle) {
+                partage.releve_demande.store(true, Ordering::Relaxed);
+            }
+            continue;
+        };
+        if !e.cumuls.contains_key(nom) {
+            e.cumuls.insert(nom.clone(), (0, 0));
+        }
+        if let Some((recus, envoyes)) = e.cumuls.get_mut(nom) {
+            if sortant {
+                *envoyes += n as u64;
+            } else {
+                *recus += n as u64;
+            }
+        }
+    }
 }
 
 fn fil_cadence(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &AtomicBool) {

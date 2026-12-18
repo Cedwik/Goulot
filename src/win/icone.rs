@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
-use super::{boite, curseur, large, Appli, VERSION};
+use super::{boite, curseur, direct, large, Appli, VERSION};
 
 const MESSAGE_ICONE: u32 = WM_APP + 1;
 
@@ -29,6 +29,8 @@ enum Action {
     /// Ouvre la fenêtre à curseur pour ce programme.
     Regler(String),
     Liberer(String),
+    /// Ouvre la fenêtre « Débits en direct ».
+    Direct,
     Quitter,
 }
 
@@ -42,9 +44,27 @@ thread_local! {
     static FENETRE: RefCell<Option<Fenetre>> = const { RefCell::new(None) };
     static MENU_OUVERT: Cell<bool> = const { Cell::new(false) };
     static BARRE_RECREEE: Cell<u32> = const { Cell::new(0) };
+    static PRINCIPALE: Cell<isize> = const { Cell::new(0) };
 }
 
-pub fn boucle(appli: Appli) {
+/// Donne accès à l'application aux autres fenêtres. Ne jamais afficher de
+/// fenêtre ni de message depuis `f` : l'accès est exclusif pendant son exécution.
+pub fn avec_appli<R>(f: impl FnOnce(&mut Appli) -> R) -> Option<R> {
+    FENETRE.with_borrow_mut(|fenetre| fenetre.as_mut().map(|fenetre| f(&mut fenetre.appli)))
+}
+
+/// Ouvre le curseur pour un programme et applique le débit choisi.
+pub unsafe fn regler(nom: &str) {
+    let actuel = FENETRE
+        .with_borrow(|f| f.as_ref().and_then(|f| f.appli.reglages.limites.get(nom).copied()));
+    // Aucun emprunt n'est tenu pendant que la fenêtre à curseur est ouverte.
+    if let Some(mo) = curseur::demander(nom, actuel) {
+        changer(PRINCIPALE.get() as HWND, nom, Some(mo * 1000));
+    }
+}
+
+/// `apercu` : montre seulement « Débits en direct », sans icône (contrôle de l'affichage).
+pub fn boucle(appli: Appli, apercu: bool) {
     unsafe {
         let instance = GetModuleHandleW(null());
         let classe = large("GoulotFenetre");
@@ -79,7 +99,12 @@ pub fn boucle(appli: Appli) {
             icone_active: creer_icone(dessin::ORANGE),
             icone_repos: creer_icone(dessin::GRIS),
         }));
-        poser_icone(fenetre, NIM_ADD);
+        PRINCIPALE.set(fenetre as isize);
+        if apercu {
+            direct::ouvrir();
+        } else {
+            poser_icone(fenetre, NIM_ADD);
+        }
 
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -90,7 +115,7 @@ pub fn boucle(appli: Appli) {
         poser_icone(fenetre, NIM_DELETE);
         // Libère le réseau : le pilote est fermé et les paquets retenus relâchés.
         if let Some(mut f) = FENETRE.take() {
-            f.appli.moteur.arreter();
+            f.appli.moteur.fermer();
         }
     }
 }
@@ -198,15 +223,8 @@ unsafe fn ouvrir_menu(fenetre: HWND) {
                 DestroyWindow(fenetre);
             }
             Some(Action::Liberer(nom)) => changer(fenetre, nom, None),
-            Some(Action::Regler(nom)) => {
-                let actuel = FENETRE.with_borrow(|f| {
-                    f.as_ref().and_then(|f| f.appli.reglages.limites.get(nom).copied())
-                });
-                // Aucun emprunt n'est tenu pendant que la fenêtre à curseur est ouverte.
-                if let Some(mo) = curseur::demander(nom, actuel) {
-                    changer(fenetre, nom, Some(mo * 1000));
-                }
-            }
+            Some(Action::Regler(nom)) => regler(nom),
+            Some(Action::Direct) => direct::ouvrir(),
             None => {}
         }
     }
@@ -272,6 +290,8 @@ unsafe fn construire(appli: &Appli) -> (HMENU, Vec<Action>) {
         ligne(autres, MF_STRING | MF_GRAYED, 0, "Aucune autre application connectée");
     }
     ligne(menu, MF_POPUP, autres as usize, "Limiter une application");
+    actions.push(Action::Direct);
+    ligne(menu, MF_STRING, actions.len(), "Débits en direct…");
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
     actions.push(Action::Quitter);

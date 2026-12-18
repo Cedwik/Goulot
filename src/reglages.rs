@@ -66,6 +66,16 @@ pub fn libelle_debit(ko: u64) -> String {
     }
 }
 
+/// Débit constaté, en octets par seconde : « — », « < 1 Ko/s », « 850 Ko/s », « 12,3 Mo/s ».
+pub fn libelle_octets(octets_s: u64) -> String {
+    match octets_s {
+        0 => "—".to_string(),
+        1..=999 => "< 1 Ko/s".to_string(),
+        1000..=999_999 => format!("{} Ko/s", octets_s / 1000),
+        _ => format!("{},{} Mo/s", octets_s / 1_000_000, (octets_s % 1_000_000) / 100_000),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +131,17 @@ mod tests {
         assert_eq!(libelle_debit(2500), "2,5 Mo/s");
         assert_eq!(libelle_debit(1049), "1 Mo/s");
         assert_eq!(libelle_debit(25_000), "25 Mo/s");
+    }
+
+    #[test]
+    fn libelles_constates() {
+        assert_eq!(libelle_octets(0), "—");
+        assert_eq!(libelle_octets(400), "< 1 Ko/s");
+        assert_eq!(libelle_octets(1000), "1 Ko/s");
+        assert_eq!(libelle_octets(850_999), "850 Ko/s");
+        assert_eq!(libelle_octets(1_000_000), "1,0 Mo/s");
+        assert_eq!(libelle_octets(12_345_678), "12,3 Mo/s");
+        assert_eq!(libelle_octets(238_471_752), "238,4 Mo/s");
     }
 
     #[test]

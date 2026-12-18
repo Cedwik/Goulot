@@ -45,6 +45,7 @@ thread_local! {
     static DETAIL: Cell<isize> = const { Cell::new(0) };
     static CHOIX: Cell<Option<u64>> = const { Cell::new(None) };
     static FINI: Cell<bool> = const { Cell::new(false) };
+    static OUVERT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Limite existante (Ko/s) → position du curseur (Mo/s).
@@ -54,6 +55,16 @@ pub fn position_depart(actuel_ko: Option<u64>) -> u64 {
 
 /// Ouvre la fenêtre et attend. Rend le débit choisi en Mo/s, ou `None` si annulé.
 pub unsafe fn demander(nom: &str, actuel_ko: Option<u64>) -> Option<u64> {
+    // Un seul curseur à la fois (on peut le demander depuis le menu ou depuis la liste).
+    if OUVERT.replace(true) {
+        return None;
+    }
+    let choix = ouvrir(nom, actuel_ko);
+    OUVERT.set(false);
+    choix
+}
+
+unsafe fn ouvrir(nom: &str, actuel_ko: Option<u64>) -> Option<u64> {
     let instance = GetModuleHandleW(null());
     let classe = large("GoulotCurseur");
     let mut wc: WNDCLASSW = std::mem::zeroed();
