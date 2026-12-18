@@ -21,6 +21,15 @@ jobs:
           rustup toolchain install 1.97.0 --profile minimal --component clippy --no-self-update
           rustup default 1.97.0
 
+      - name: Reprise des compilations précédentes
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            target
+          key: goulot-${{ runner.os }}-1.97.0-${{ hashFiles('Cargo.lock') }}
+
       - name: Tests du cœur
         run: cargo test --locked -p goulot-coeur
 
@@ -108,7 +117,10 @@ jobs:
           $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
           $image.Save("$PWD\apercu-principale.png")
           "capture de $($ecran.Width) x $($ecran.Height)"
-          if ($goulot.HasExited) { throw "goulot.exe s'est arrêté pendant l'essai" }
+          if ($goulot.HasExited) {
+            Get-Content paquet\Goulot\goulot-erreur.txt -Encoding utf8 -ErrorAction SilentlyContinue
+            throw "goulot.exe s'est arrêté pendant l'essai (code $($goulot.ExitCode))"
+          }
           Stop-Process -Id $goulot.Id -Force
           Stop-Process -Id $reception.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
