@@ -81,6 +81,14 @@ impl<P> Seau<P> {
         true
     }
 
+    /// Met un paquet en attente sans jamais le jeter : pour un paquet qu'un
+    /// premier seau a déjà retenu puis relâché (limite d'un programme, puis
+    /// limite du PC entier).
+    pub fn pousser_sans_jeter(&mut self, taille: usize, paquet: P) {
+        self.en_file += taille;
+        self.file.push_back((taille, paquet));
+    }
+
     /// Sort, dans l'ordre d'arrivée, les paquets qui ont le droit de partir.
     pub fn tirer(&mut self, maintenant: Instant, sortie: &mut Vec<P>) {
         let ecoule = maintenant.saturating_duration_since(self.dernier);
@@ -195,6 +203,27 @@ mod tests {
         let mut s: Seau<()> = Seau::nouveau(10_000, depart);
         assert!(s.pousser(64_000, ()));
         assert!(!s.pousser(1, ()));
+    }
+
+    #[test]
+    fn deux_etages() {
+        // Un programme à 300 Ko/s derrière une limite du PC à 100 Ko/s : c'est la plus basse qui tient.
+        let depart = Instant::now();
+        let mut programme = Seau::nouveau(300_000, depart);
+        let mut pc = Seau::nouveau(100_000, depart);
+        let (mut entre_deux, mut sortis) = (Vec::new(), Vec::new());
+        for ms in 0..10_000u64 {
+            let t = depart + Duration::from_millis(ms);
+            programme.pousser(1400, 1400usize);
+            programme.tirer(t, &mut entre_deux);
+            for taille in entre_deux.drain(..) {
+                pc.pousser_sans_jeter(taille, taille);
+            }
+            pc.tirer(t, &mut sortis);
+        }
+        let total: usize = sortis.iter().sum();
+        assert!((990_000..=1_010_000).contains(&total), "passé {total}");
+        assert_eq!(pc.bilan().1, 0, "le second étage ne jette rien");
     }
 
     #[test]

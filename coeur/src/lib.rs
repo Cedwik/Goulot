@@ -1,7 +1,8 @@
 //! Cœur de Goulot : tout ce qui ne dépend pas de Windows, donc testable partout.
 
+pub mod base64;
 pub mod debits;
-pub mod dessin;
+pub mod icone;
 pub mod paquet;
 pub mod reglages;
 pub mod seau;

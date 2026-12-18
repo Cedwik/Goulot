@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Goulot</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="entete">
+  <svg class="logo" viewBox="0 0 40 40" role="img" aria-label="Logo de Goulot">
+    <defs><linearGradient id="degrade" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4FC3F7"/><stop offset="1" stop-color="#9B7BFF"/></linearGradient></defs>
+    <path d="M5 7h24l-9 11v9l-6 4V18z" fill="none" stroke="url(#degrade)" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M26 24h9M31.5 20.5l3.5 3.5-3.5 3.5M27 32h6" fill="none" stroke="url(#degrade)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div class="titres">
+    <h1>Goulot</h1>
+    <p>Débits en direct · Gestionnaire de vitesse</p>
+  </div>
+  <div class="boutons-fenetre">
+    <button type="button" data-fenetre="reduire" aria-label="Réduire"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10"/></svg></button>
+    <button type="button" data-fenetre="agrandir" aria-label="Agrandir ou restaurer"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.5"/></svg></button>
+    <button type="button" data-fenetre="masquer" class="fermer" aria-label="Fermer (Goulot reste près de l'horloge)"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+  </div>
+</header>
+
+<div id="alerte" role="alert" hidden></div>
+
+<div class="outils">
+  <div class="recherche">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l4 4"/></svg>
+    <label for="recherche" class="cache">Rechercher une application</label>
+    <input id="recherche" type="search" placeholder="Rechercher une application…" autocomplete="off" spellcheck="false" maxlength="100">
+  </div>
+  <div class="onglets" role="group" aria-label="Applications affichées">
+    <button type="button" data-onglet="tous" aria-pressed="true">Tous</button>
+    <button type="button" data-onglet="actifs" aria-pressed="false">Actifs</button>
+    <button type="button" data-onglet="limites" aria-pressed="false">Limités</button>
+  </div>
+  <div class="espace"></div>
+  <button type="button" id="ouvrir-reglages" class="icone-seule" aria-label="Réglages">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.8"/><circle cx="12" cy="12" r="6.4"/><circle class="dents" cx="12" cy="12" r="8.6"/></svg>
+  </button>
+</div>
+
+<section class="cartes" aria-label="Résumé">
+  <div class="carte">
+    <div class="carte-texte">
+      <div class="carte-titre"><svg class="vert" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v9M4.5 7.5L8 11l3.5-3.5M3 14h10"/></svg>Téléchargement</div>
+      <div class="carte-valeur vert" id="total-recu">—</div>
+      <div class="carte-note">Total</div>
+    </div>
+    <svg class="courbe vert" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="aire-recu" points=""/><polyline id="trait-recu" points=""/></svg>
+  </div>
+  <div class="carte">
+    <div class="carte-texte">
+      <div class="carte-titre"><svg class="violet" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11V2M4.5 5.5L8 2l3.5 3.5M3 14h10"/></svg>Envoi</div>
+      <div class="carte-valeur violet" id="total-envoye">—</div>
+      <div class="carte-note">Total</div>
+    </div>
+    <svg class="courbe violet" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="aire-envoye" points=""/><polyline id="trait-envoye" points=""/></svg>
+  </div>
+  <div class="carte colonne">
+    <div class="carte-titre"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6h12"/></svg>Applications</div>
+    <div class="carte-lignes"><span id="detectees">—</span><span id="actives"></span></div>
+  </div>
+  <div class="carte colonne">
+    <div class="carte-titre"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.2"/></svg>Limites actives</div>
+    <div class="carte-lignes"><span id="regles">—</span></div>
+    <div class="etiquettes" id="etiquettes"></div>
+  </div>
+</section>
+
+<section class="tableau" aria-label="Applications">
+  <div class="rangee tete">
+    <div>Application</div>
+    <div>Téléchargement</div>
+    <div>Envoi</div>
+    <div>Limite</div>
+    <div class="centre">Limite en service</div>
+  </div>
+  <div id="lignes"></div>
+  <p id="vide" hidden>Aucune application à afficher.</p>
+</section>
+
+<footer>
+  <span>Double-clic sur une ligne pour régler sa limite.</span>
+  <span id="version"></span>
+</footer>
+
+<dialog id="curseur" aria-labelledby="curseur-titre">
+  <form method="dialog">
+    <div class="dialogue-tete">
+      <h2 id="curseur-titre"></h2>
+      <button type="button" data-fermer="annuler" class="icone-seule" aria-label="Fermer"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+    </div>
+    <div class="curseur-corps">
+      <label for="curseur-barre">Débit maximal de téléchargement</label>
+      <output id="curseur-valeur" for="curseur-barre"></output>
+      <div class="carte-note" id="curseur-detail"></div>
+      <input id="curseur-barre" type="range" min="1" max="50" step="1" value="10">
+      <div class="bornes"><span id="curseur-mini"></span><span id="curseur-maxi"></span></div>
+    </div>
+    <div class="dialogue-pied">
+      <button type="button" data-fermer="retirer" id="curseur-retirer">Sans limite</button>
+      <div class="espace"></div>
+      <button type="button" data-fermer="annuler">Annuler</button>
+      <button type="submit" value="appliquer" class="principal">Appliquer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="reglages" aria-labelledby="reglages-titre">
+  <form method="dialog">
+    <div class="dialogue-tete">
+      <h2 id="reglages-titre">Réglages</h2>
+      <button type="button" data-fermer="annuler" class="icone-seule" aria-label="Fermer"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+    </div>
+    <div class="reglages-corps">
+      <div class="reglage">
+        <div class="reglage-texte"><strong>Tout le PC</strong><span>Limite générale, en plus des limites par application</span></div>
+        <button type="button" id="pc-limite" class="pastille"></button>
+        <button type="button" id="pc-service" class="interrupteur" role="switch" aria-checked="false" aria-label="Limite du PC en service"><span></span></button>
+      </div>
+      <div class="reglage">
+        <div class="reglage-texte"><strong>Lancer Goulot avec Windows</strong><span>Démarre réduit près de l'horloge</span></div>
+        <button type="button" id="demarrage" class="interrupteur" role="switch" aria-checked="false" aria-label="Lancer Goulot avec Windows"><span></span></button>
+      </div>
+      <div class="reglage">
+        <div class="reglage-texte"><strong>Unité des débits</strong><span>1 Mo/s = 8 Mbit/s</span></div>
+        <div class="onglets" role="group" aria-label="Unité des débits">
+          <button type="button" data-unite="mo" aria-pressed="true">Mo/s</button>
+          <button type="button" data-unite="mbit" aria-pressed="false">Mbit/s</button>
+        </div>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

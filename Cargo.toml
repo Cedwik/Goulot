@@ -1,33 +1,6 @@
-[package]
-name = "goulot"
-version = "0.3.0"
-edition = "2021"
-description = "Limite le débit de téléchargement, application par application (Windows 11)"
-publish = false
-
-[dependencies]
-serde_json = "=1.0.140"
-sha2 = "=0.10.8"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.59.0", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_Media",
-    "Win32_NetworkManagement_IpHelper",
-    "Win32_Networking_WinSock",
-    "Win32_Security",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-    "Win32_UI_Controls",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
-[build-dependencies]
-embed-manifest = "=1.4.0"
+[workspace]
+resolver = "2"
+members = ["coeur", "appli"]
 
 [profile.release]
 opt-level = 3

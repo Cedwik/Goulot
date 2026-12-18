@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 
-use goulot::paquet::Proto;
-use goulot::{reglages, tables};
+use goulot_coeur::paquet::Proto;
+use goulot_coeur::{reglages, tables};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
@@ -70,8 +70,8 @@ fn table(
     }
 }
 
-/// Nom du fichier du programme (« steam.exe »), en minuscules.
-pub fn nom_processus(pid: u32) -> Option<String> {
+/// Nom du fichier du programme (« steam.exe », en minuscules) et son chemin complet.
+pub fn nom_processus(pid: u32) -> Option<(String, String)> {
     if pid == 0 {
         return None;
     }
@@ -95,5 +95,6 @@ pub fn nom_processus(pid: u32) -> Option<String> {
         return None;
     }
     let chemin = String::from_utf16_lossy(&chemin[..longueur as usize]);
-    reglages::normaliser(chemin.rsplit('\\').next()?)
+    let nom = reglages::normaliser(chemin.rsplit('\\').next()?)?;
+    Some((nom, chemin))
 }

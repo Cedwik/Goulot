@@ -1,0 +1,393 @@
+// Interface de Goulot. Elle ne fait qu'afficher : toutes les décisions et
+// toutes les vérifications sont dans le cœur Rust, appelé par `invoquer`.
+'use strict';
+
+const invoquer = (commande, parametres) => window.__TAURI__.core.invoke(commande, parametres);
+const element = (id) => document.getElementById(id);
+const PC = '*'; // nom réservé à la limite « Tout le PC »
+
+let etat = null;
+let onglet = 'tous';
+let filtre = '';
+let survol = false; // la souris est sur la liste : on ne change pas l'ordre des lignes
+let cible = null; // programme dont on règle la limite
+const rangees = new Map(); // nom → éléments de sa ligne
+const historique = { recu: [], envoye: [] };
+const POINTS = 40;
+
+// ---------- textes ----------
+
+function nombre(valeur) {
+  const arrondi = Math.round(valeur * 10) / 10;
+  return (Number.isInteger(arrondi) ? String(arrondi) : arrondi.toFixed(1)).replace('.', ',');
+}
+
+/** Débit constaté, donné en octets par seconde. */
+function debit(octets) {
+  if (!(octets > 0)) return '—';
+  const [quantite, petit, grand] = etat && etat.en_mbit
+    ? [octets * 8, 'kbit/s', 'Mbit/s']
+    : [octets, 'Ko/s', 'Mo/s'];
+  if (quantite < 1000) return '< 1 ' + petit;
+  if (quantite < 1e6) return Math.floor(quantite / 1000) + ' ' + petit;
+  return (Math.floor(quantite / 1e5) / 10).toFixed(1).replace('.', ',') + ' ' + grand;
+}
+
+/** Limite, donnée en Ko/s. */
+function limite(ko) {
+  const mo = ko / 1000;
+  return etat && etat.en_mbit ? nombre(mo * 8) + ' Mbit/s' : nombre(mo) + ' Mo/s';
+}
+
+function pluriel(n, un, plusieurs) {
+  return n + ' ' + (n > 1 ? plusieurs : un);
+}
+
+// ---------- petits outils d'affichage ----------
+
+function creer(balise, classe, texte) {
+  const e = document.createElement(balise);
+  if (classe) e.className = classe;
+  if (texte !== undefined) e.textContent = texte;
+  return e;
+}
+
+function dessin(chemin) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const trace = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  trace.setAttribute('d', chemin);
+  svg.append(trace);
+  return svg;
+}
+
+function courbe(valeurs, trait, aire) {
+  const maxi = Math.max(1, ...valeurs);
+  const pas = 104 / (POINTS - 1);
+  const depart = POINTS - valeurs.length;
+  const points = valeurs.map((v, i) =>
+    ((depart + i) * pas).toFixed(1) + ',' + (50 - (v / maxi) * 46).toFixed(1));
+  trait.setAttribute('points', points.join(' '));
+  aire.setAttribute('points', points.length
+    ? (depart * pas).toFixed(1) + ',52 ' + points.join(' ') + ' 104,52'
+    : '');
+}
+
+/** Icône du programme, lue par le cœur dans son .exe ; sinon la vignette à lettre reste. */
+async function chargerIcone(nom, vignette) {
+  try {
+    const codee = await invoquer('icone', { nom });
+    if (!codee) return;
+    const brut = atob(codee);
+    if (brut.length !== 32 * 32 * 4) return;
+    const points = new Uint8ClampedArray(brut.length);
+    for (let i = 0; i < brut.length; i++) points[i] = brut.charCodeAt(i);
+    const toile = document.createElement('canvas');
+    toile.width = 32;
+    toile.height = 32;
+    toile.getContext('2d').putImageData(new ImageData(points, 32, 32), 0, 0);
+    vignette.replaceWith(toile);
+  } catch (_) { /* pas d'icône : on garde la lettre */ }
+}
+
+// ---------- la liste ----------
+
+function creerRangee(nom) {
+  const rangee = creer('div', 'rangee');
+  const caseNom = creer('div', 'nom');
+  const vignette = creer('span', 'vignette', nom.charAt(0).toUpperCase());
+  vignette.setAttribute('aria-hidden', 'true');
+  caseNom.append(vignette, creer('span', '', nom));
+  caseNom.title = nom;
+
+  const colonneDebit = (classe) => {
+    const boite = creer('div', 'debit ' + classe);
+    const chiffre = creer('span', 'chiffre');
+    const barre = creer('span', 'barre');
+    const plein = creer('i');
+    barre.append(plein);
+    boite.append(chiffre, barre);
+    return { boite, chiffre, barre, plein };
+  };
+  const recu = colonneDebit('recu');
+  const envoi = colonneDebit('envoi');
+
+  const caseLimite = creer('div', 'limite');
+  const pastille = creer('button', 'pastille');
+  pastille.type = 'button';
+  const crayon = creer('button', 'petit');
+  crayon.type = 'button';
+  crayon.setAttribute('aria-label', 'Changer la limite de ' + nom);
+  crayon.append(dessin('M2.5 13.5l.8-3.2 7.4-7.4 2.4 2.4-7.4 7.4z'));
+  const tiret = creer('span', 'tiret', '—');
+  const plus = creer('button', 'petit plus', '+');
+  plus.type = 'button';
+  plus.setAttribute('aria-label', 'Poser une limite sur ' + nom);
+  caseLimite.append(pastille, crayon, tiret, plus);
+
+  const caseService = creer('div', 'service');
+  const bouton = creer('button', 'interrupteur');
+  bouton.type = 'button';
+  bouton.setAttribute('role', 'switch');
+  bouton.setAttribute('aria-label', 'Limite de ' + nom + ' en service');
+  bouton.append(creer('span'));
+  caseService.append(bouton);
+
+  rangee.append(caseNom, recu.boite, envoi.boite, caseLimite, caseService);
+
+  const regler = () => ouvrirCurseur(nom);
+  rangee.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) regler(); });
+  for (const b of [pastille, crayon, plus]) b.addEventListener('click', regler);
+  bouton.addEventListener('click', () => basculer(nom, bouton.getAttribute('aria-checked') !== 'true'));
+
+  chargerIcone(nom, vignette);
+  return { rangee, recu, envoi, pastille, crayon, tiret, plus, bouton };
+}
+
+function majRangee(r, ligne, maxRecu, maxEnvoi) {
+  for (const [colonne, valeur, maxi] of [[r.recu, ligne.recu, maxRecu], [r.envoi, ligne.envoye, maxEnvoi]]) {
+    colonne.chiffre.textContent = debit(valeur);
+    colonne.chiffre.classList.toggle('nul', !(valeur > 0));
+    colonne.barre.hidden = !(valeur > 0);
+    colonne.plein.style.width = Math.max(3, Math.min(100, (valeur / maxi) * 100)) + '%';
+  }
+  const posee = ligne.ko !== null;
+  r.pastille.hidden = !posee;
+  r.crayon.hidden = !posee;
+  r.tiret.hidden = posee;
+  r.plus.hidden = posee;
+  if (posee) {
+    r.pastille.textContent = limite(ligne.ko);
+    r.pastille.classList.toggle('pause', !ligne.en_service);
+    r.pastille.title = ligne.en_service ? 'Limite en service' : 'Limite en pause';
+  }
+  r.bouton.disabled = !posee;
+  r.bouton.setAttribute('aria-checked', String(posee && ligne.en_service));
+  r.rangee.classList.toggle('en-service', posee && ligne.en_service);
+}
+
+function visible(ligne) {
+  if (filtre && !ligne.nom.includes(filtre)) return false;
+  if (onglet === 'actifs') return ligne.recu + ligne.envoye > 0;
+  if (onglet === 'limites') return ligne.ko !== null;
+  return true;
+}
+
+function dessinerListe() {
+  const conteneur = element('lignes');
+  const lignes = etat.lignes.filter(visible);
+  const maxRecu = Math.max(1, ...etat.lignes.map((l) => l.recu));
+  const maxEnvoi = Math.max(1, ...etat.lignes.map((l) => l.envoye));
+  const presents = new Set(lignes.map((l) => l.nom));
+  for (const [nom, r] of rangees) {
+    if (!presents.has(nom)) {
+      r.rangee.remove();
+      rangees.delete(nom);
+    }
+  }
+  lignes.forEach((ligne, i) => {
+    let r = rangees.get(ligne.nom);
+    if (!r) {
+      r = creerRangee(ligne.nom);
+      rangees.set(ligne.nom, r);
+      conteneur.append(r.rangee);
+    }
+    majRangee(r, ligne, maxRecu, maxEnvoi);
+    // Souris sur la liste : l'ordre ne bouge pas, pour ne pas faire fuir la ligne visée.
+    if (!survol && conteneur.children[i] !== r.rangee) {
+      conteneur.insertBefore(r.rangee, conteneur.children[i] || null);
+    }
+  });
+  element('vide').hidden = lignes.length > 0;
+}
+
+// ---------- le reste de la fenêtre ----------
+
+function dessinerResume() {
+  const recu = etat.lignes.reduce((s, l) => s + l.recu, 0);
+  const envoye = etat.lignes.reduce((s, l) => s + l.envoye, 0);
+  element('total-recu').textContent = recu > 0 ? debit(recu) : debit(1).replace('< 1', '0');
+  element('total-envoye').textContent = envoye > 0 ? debit(envoye) : debit(1).replace('< 1', '0');
+  courbe(historique.recu, element('trait-recu'), element('aire-recu'));
+  courbe(historique.envoye, element('trait-envoye'), element('aire-envoye'));
+
+  const actives = etat.lignes.filter((l) => l.recu + l.envoye > 0).length;
+  element('detectees').textContent = pluriel(etat.lignes.length, 'détectée', 'détectées');
+  element('actives').textContent = pluriel(actives, 'active', 'actives');
+
+  const regles = etat.lignes.filter((l) => l.ko !== null && l.en_service);
+  const pcActif = etat.pc !== null && etat.pc.en_service;
+  const total = regles.length + (pcActif ? 1 : 0);
+  element('regles').textContent = total === 0 ? 'Aucune règle active' : pluriel(total, 'règle active', 'règles actives');
+  const etiquettes = [];
+  if (pcActif) etiquettes.push(limite(etat.pc.ko) + ' (tout le PC)');
+  for (const l of regles) etiquettes.push(limite(l.ko) + ' (' + l.nom + ')');
+  const boite = element('etiquettes');
+  boite.replaceChildren(...etiquettes.slice(0, 2).map((t) => creer('span', '', t)));
+  if (etiquettes.length > 2) boite.append(creer('span', '', '+' + (etiquettes.length - 2)));
+}
+
+function dessinerReglages() {
+  const pc = etat.pc;
+  const pastille = element('pc-limite');
+  pastille.textContent = pc ? limite(pc.ko) : 'Poser une limite';
+  pastille.className = 'pastille' + (pc ? (pc.en_service ? '' : ' pause') : ' vide');
+  const service = element('pc-service');
+  service.disabled = !pc;
+  service.setAttribute('aria-checked', String(!!pc && pc.en_service));
+  element('demarrage').setAttribute('aria-checked', String(etat.demarrage));
+  for (const b of document.querySelectorAll('[data-unite]')) {
+    b.setAttribute('aria-pressed', String((b.dataset.unite === 'mbit') === etat.en_mbit));
+  }
+}
+
+function dessinerPied() {
+  const version = etat.version.split('.').slice(0, 2).join('.');
+  const date = new Date(etat.date);
+  const deux = (n) => String(n).padStart(2, '0');
+  element('version').textContent = Number.isNaN(date.getTime())
+    ? 'Goulot ' + version + ' · version de développement'
+    : 'Goulot ' + version + ' · mis à jour le ' + deux(date.getDate()) + '/' + deux(date.getMonth() + 1)
+      + '/' + date.getFullYear() + ' à ' + deux(date.getHours()) + ':' + deux(date.getMinutes());
+}
+
+function alerter(message) {
+  const alerte = element('alerte');
+  alerte.hidden = !message;
+  alerte.textContent = message || '';
+}
+
+function dessiner() {
+  alerter(etat.erreur);
+  dessinerResume();
+  dessinerListe();
+  dessinerReglages();
+  dessinerPied();
+  if (cible !== null) majCurseur();
+}
+
+async function rafraichir(mesure) {
+  try {
+    etat = await invoquer('etat');
+  } catch (e) {
+    alerter('Goulot ne répond pas : ' + e);
+    return;
+  }
+  if (mesure) {
+    for (const [cle, champ] of [['recu', 'recu'], ['envoye', 'envoye']]) {
+      historique[cle].push(etat.lignes.reduce((s, l) => s + l[champ], 0));
+      if (historique[cle].length > POINTS) historique[cle].shift();
+    }
+  }
+  dessiner();
+}
+
+/** Envoie une demande au cœur puis réaffiche ; un refus s'affiche en clair. */
+async function demander(commande, parametres) {
+  try {
+    await invoquer(commande, parametres);
+  } catch (e) {
+    alerter(String(e));
+  }
+  await rafraichir(false);
+}
+
+const basculer = (nom, actif) => demander('activer', { nom, actif });
+
+// ---------- le curseur ----------
+
+function limiteDe(nom) {
+  if (!etat) return null;
+  if (nom === PC) return etat.pc;
+  const ligne = etat.lignes.find((l) => l.nom === nom);
+  return ligne && ligne.ko !== null ? { ko: ligne.ko, en_service: ligne.en_service } : null;
+}
+
+function majCurseur() {
+  const mo = Number(element('curseur-barre').value);
+  const [gros, detail] = etat && etat.en_mbit
+    ? [nombre(mo * 8) + ' Mbit/s', 'soit ' + nombre(mo) + ' Mo/s']
+    : [nombre(mo) + ' Mo/s', 'soit ' + nombre(mo * 8) + ' Mbit/s'];
+  element('curseur-valeur').textContent = gros;
+  element('curseur-detail').textContent = detail;
+  element('curseur-mini').textContent = limite(1000);
+  element('curseur-maxi').textContent = limite(50000);
+}
+
+function ouvrirCurseur(nom) {
+  const dialogue = element('curseur');
+  if (dialogue.open) return;
+  cible = nom;
+  const actuelle = limiteDe(nom);
+  element('curseur-titre').textContent = nom === PC ? 'Tout le PC' : nom;
+  element('curseur-barre').value = actuelle ? Math.min(50, Math.max(1, Math.round(actuelle.ko / 1000))) : 10;
+  element('curseur-retirer').hidden = !actuelle;
+  majCurseur();
+  dialogue.returnValue = '';
+  dialogue.showModal();
+  element('curseur-barre').focus();
+}
+
+element('curseur-barre').addEventListener('input', majCurseur);
+element('curseur').addEventListener('close', () => {
+  const nom = cible;
+  const choix = element('curseur').returnValue;
+  cible = null;
+  if (nom === null) return;
+  if (choix === 'appliquer') demander('limiter', { nom, ko: Number(element('curseur-barre').value) * 1000 });
+  if (choix === 'retirer') demander('limiter', { nom, ko: null });
+});
+for (const bouton of document.querySelectorAll('[data-fermer]')) {
+  bouton.addEventListener('click', () => bouton.closest('dialog').close(bouton.dataset.fermer));
+}
+
+// ---------- réglages ----------
+
+element('ouvrir-reglages').addEventListener('click', () => {
+  if (etat) dessinerReglages();
+  element('reglages').showModal();
+});
+element('pc-limite').addEventListener('click', () => ouvrirCurseur(PC));
+element('pc-service').addEventListener('click', () =>
+  basculer(PC, element('pc-service').getAttribute('aria-checked') !== 'true'));
+element('demarrage').addEventListener('click', () =>
+  demander('demarrage', { actif: element('demarrage').getAttribute('aria-checked') !== 'true' }));
+for (const bouton of document.querySelectorAll('[data-unite]')) {
+  bouton.addEventListener('click', () => demander('unite', { mbit: bouton.dataset.unite === 'mbit' }));
+}
+
+// ---------- recherche, onglets, fenêtre ----------
+
+element('recherche').addEventListener('input', (e) => {
+  filtre = e.target.value.trim().toLowerCase();
+  if (etat) dessinerListe();
+});
+for (const bouton of document.querySelectorAll('[data-onglet]')) {
+  bouton.addEventListener('click', () => {
+    onglet = bouton.dataset.onglet;
+    for (const b of document.querySelectorAll('[data-onglet]')) {
+      b.setAttribute('aria-pressed', String(b === bouton));
+    }
+    if (etat) dessinerListe();
+  });
+}
+element('lignes').addEventListener('pointerenter', () => { survol = true; });
+element('lignes').addEventListener('pointerleave', () => { survol = false; });
+
+for (const bouton of document.querySelectorAll('[data-fenetre]')) {
+  bouton.addEventListener('click', () => invoquer('fenetre', { action: bouton.dataset.fenetre }));
+}
+// L'en-tête remplace la barre de titre : on y attrape la fenêtre pour la déplacer.
+element('entete').addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || e.target.closest('button')) return;
+  invoquer('fenetre', { action: e.detail === 2 ? 'agrandir' : 'deplacer' });
+});
+// Le menu du navigateur (recharger, etc.) n'a rien à faire ici.
+window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---------- mise à jour chaque seconde, seulement quand la fenêtre est visible ----------
+
+setInterval(() => { if (!document.hidden) rafraichir(true); }, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) rafraichir(false); });
+rafraichir(false);

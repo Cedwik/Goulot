@@ -1,0 +1,31 @@
+[package]
+name = "goulot"
+version = "1.0.0"
+edition = "2021"
+description = "Limite le débit de téléchargement, application par application (Windows 11)"
+publish = false
+
+[dependencies]
+goulot-coeur = { path = "../coeur" }
+
+# Tout le programme est propre à Windows : ailleurs, il ne reste qu'un message.
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "=2.13.1", features = ["tray-icon", "custom-protocol"] }
+serde_json = "=1.0.157"
+sha2 = "=0.10.8"
+windows-sys = { version = "=0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+tauri-build = "=2.8.1"

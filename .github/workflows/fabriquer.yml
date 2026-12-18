@@ -24,16 +24,16 @@ jobs:
           rustup default 1.97.0
 
       - name: Tests du cœur
-        run: cargo test --locked
-
-      - name: Clippy, sans aucune remarque
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo test --locked -p goulot-coeur
 
       - name: Fabrication
         run: |
           $env:GOULOT_CONSTRUCTION = "${{ github.run_number }}"
-          $env:GOULOT_DATE = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
-          cargo build --release --locked
+          $env:GOULOT_DATE = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          cargo build --release --locked -p goulot
+
+      - name: Clippy, sans aucune remarque
+        run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
       - name: WinDivert officiel, empreinte vérifiée
         run: |
@@ -52,83 +52,80 @@ jobs:
           Copy-Item README.md paquet\Goulot\LISEZMOI.txt
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
 
-      - name: Essai réel (un téléchargement bridé à 200 Ko/s)
+      - name: Essai réel (un programme à 200 Ko/s, puis le PC entier à 300 Ko/s)
         run: |
           function Mesurer($secondes) {
             [double](& curl.exe -s -o NUL -w "%{speed_download}" --max-time $secondes $env:GROS_FICHIER)
           }
+          function Essayer($cible, $ko, $mini, $maxi) {
+            $essai = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru `
+              -ArgumentList "--essai", $cible, $ko, "22", "$PWD\rapport.txt"
+            Start-Sleep -Seconds 4
+            $bride = Mesurer 12
+            "Limite de $ko Ko/s sur $cible : $bride octets/s"
+            $essai.WaitForExit(90000) | Out-Null
+            Get-Content rapport.txt -Encoding utf8
+            if ($essai.ExitCode -ne 0) { throw "le mode d'essai a échoué (code $($essai.ExitCode))" }
+            if ($bride -lt $mini -or $bride -gt $maxi) { throw "débit bridé hors de la fourchette attendue" }
+          }
           $avant = Mesurer 6
-          "Sans Goulot            : $avant octets/s"
-          $essai = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru `
-            -ArgumentList "--essai", "curl.exe", "200", "30", "$PWD\rapport.txt"
-          Start-Sleep -Seconds 4
-          $bride = Mesurer 15
-          "Limite de 200 Ko/s     : $bride octets/s"
-          $essai.WaitForExit(90000) | Out-Null
-          Get-Content rapport.txt -Encoding utf8
-          $apres = Mesurer 6
-          "Après l'arrêt          : $apres octets/s"
-          if ($essai.ExitCode -ne 0) { throw "le mode d'essai a échoué (code $($essai.ExitCode))" }
+          "Sans Goulot : $avant octets/s"
           if ($avant -lt 1000000) { throw "connexion de référence trop lente pour conclure" }
-          if ($bride -lt 120000 -or $bride -gt 240000) { throw "débit bridé hors de la fourchette attendue" }
+          Essayer "curl.exe" "200" 120000 240000
+          Essayer "*" "300" 180000 360000
+          $apres = Mesurer 6
+          "Après l'arrêt : $apres octets/s"
           if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt" }
           exit 0
 
-      - name: L'icône démarre sans planter
+      - name: Essai du lancement avec Windows (tâche créée puis retirée)
         run: |
-          $icone = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru
-          Start-Sleep -Seconds 6
-          if ($icone.HasExited) { throw "goulot.exe s'est arrêté tout seul (code $($icone.ExitCode))" }
-          Stop-Process -Id $icone.Id -Force
-          "goulot.exe tournait toujours après 6 secondes"
+          $essai = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru `
+            -ArgumentList "--essai-demarrage", "$PWD\demarrage.txt"
+          $essai.WaitForExit(60000) | Out-Null
+          Get-Content demarrage.txt -Encoding utf8
+          if ($essai.ExitCode -ne 0) { throw "la tâche de lancement n'a pas pu être créée puis retirée" }
 
-      - name: Aperçus des fenêtres (captures d'écran)
-        continue-on-error: true
+      - name: La vraie fenêtre, pendant un téléchargement limité à 2 Mo/s (capture d'écran)
         run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          function Capturer($fichier) {
-            $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
-            $dessin = [System.Drawing.Graphics]::FromImage($image)
-            $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
-            $image.Save("$PWD\$fichier")
-            "$fichier : $($ecran.Width) x $($ecran.Height)"
-          }
-          $apercu = Start-Process -FilePath paquet\Goulot\goulot.exe -ArgumentList "--apercu" -PassThru
-          Start-Sleep -Seconds 4
-          if ($apercu.HasExited) { throw "la fenêtre à curseur s'est fermée toute seule" }
-          Capturer "apercu-curseur.png"
-          Stop-Process -Id $apercu.Id -Force
-
-          # Débits en direct, pendant un vrai téléchargement et un vrai envoi.
-          $direct = Start-Process -FilePath paquet\Goulot\goulot.exe -ArgumentList "--apercu-direct" -PassThru
-          Start-Sleep -Seconds 3
+          # Réglages d'essai : curl.exe limité à 2 Mo/s, pour voir la limite agir dans la fenêtre.
+          '{"limites": {"curl.exe": {"ko_s": 2000, "en_service": true}}}' |
+            Out-File -Encoding ascii paquet\Goulot\reglages.json
+          $goulot = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($goulot.HasExited) { throw "goulot.exe s'est arrêté tout seul (code $($goulot.ExitCode))" }
           $reception = Start-Process curl.exe -PassThru -WindowStyle Hidden `
-            -ArgumentList "-s", "-o", "NUL", "--max-time", "12", $env:GROS_FICHIER
-          Start-Sleep -Seconds 5
-          if ($direct.HasExited) { throw "la fenêtre des débits s'est fermée toute seule" }
-          Capturer "apercu-direct.png"
-          Stop-Process -Id $direct.Id -Force
+            -ArgumentList "-s", "-o", "NUL", "--max-time", "14", $env:GROS_FICHIER
+          Start-Sleep -Seconds 9
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+          $dessin = [System.Drawing.Graphics]::FromImage($image)
+          $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+          $image.Save("$PWD\apercu-principale.png")
+          "capture de $($ecran.Width) x $($ecran.Height)"
+          if ($goulot.HasExited) { throw "goulot.exe s'est arrêté pendant l'essai" }
+          Stop-Process -Id $goulot.Id -Force
           Stop-Process -Id $reception.Id -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
-          # Le réseau doit rester intact après l'arrêt brutal de l'écoute.
+          Start-Sleep -Seconds 3
           $apres = [double](& curl.exe -s -o NUL -w "%{speed_download}" --max-time 5 $env:GROS_FICHIER)
-          "Après l'écoute : $apres octets/s"
-          if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'écoute" }
+          "Après l'arrêt brutal : $apres octets/s"
+          if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt de Goulot" }
           exit 0
 
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $version = (Select-String -Path appli\Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           $numero = "${{ github.run_number }}"
-          Remove-Item paquet\Goulot\reglages.json -ErrorAction SilentlyContinue
+          # Rien de l'essai ne part dans le zip : ni réglages, ni données du navigateur intégré.
+          Remove-Item paquet\Goulot\reglages.json, paquet\Goulot\reglages.tmp -ErrorAction SilentlyContinue
+          Remove-Item paquet\Goulot\donnees -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
           $fichiers = @("Goulot-$version.zip")
-          foreach ($image in "apercu-curseur.png", "apercu-direct.png") {
-            if (Test-Path $image) { $fichiers += $image }
-          }
+          if (Test-Path apercu-principale.png) { $fichiers += "apercu-principale.png" }
           gh release create "v$version-construction-$numero" @fichiers `
             --target "${{ github.sha }}" `
             --title "Goulot $version (construction n° $numero)" `

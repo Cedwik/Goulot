@@ -18,9 +18,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use goulot::debits::Cumuls;
-use goulot::paquet::{destination, extremites, Proto};
-use goulot::seau::{Seau, ILLIMITE};
+use goulot_coeur::debits::Cumuls;
+use goulot_coeur::paquet::{destination, extremites, Proto};
+use goulot_coeur::seau::{Seau, ILLIMITE};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 
 use super::divert::{Adresse, Divert, Poignee, PAQUET_MAX};
@@ -46,13 +46,19 @@ struct Etat {
     proprietaires: HashMap<(Proto, u16), String>,
     /// octets reçus et envoyés par programme depuis le début de l'écoute
     cumuls: Cumuls,
+    /// chemin complet du .exe de chaque programme connu (pour son icône)
+    chemins: HashMap<String, String>,
+    /// limite du PC entier, en octets par seconde
+    debit_pc: Option<u64>,
+    /// second étage : tout ce qui entre y passe quand le PC entier est limité
+    seau_pc: Option<Seau<Paquet>>,
 }
 
 #[derive(Default)]
 struct Partage {
     etat: Mutex<Etat>,
     reveil: Condvar,
-    noms: Mutex<HashMap<u32, Option<String>>>,
+    noms: Mutex<HashMap<u32, Option<(String, String)>>>,
     releve_demande: AtomicBool,
 }
 
@@ -87,8 +93,9 @@ impl Moteur {
         Moteur { divert: Arc::new(divert), partage: Arc::default(), session: None, ecoute: None }
     }
 
-    /// Met en place les limites (programme → Ko/s). Démarre ou arrête le pilote au besoin.
-    pub fn appliquer(&mut self, limites: &BTreeMap<String, u64>) -> Result<(), String> {
+    /// Met en place les limites en service (programme → Ko/s) et celle du PC entier.
+    /// Démarre ou arrête le pilote au besoin.
+    pub fn appliquer(&mut self, limites: &BTreeMap<String, u64>, pc: Option<u64>) -> Result<(), String> {
         {
             let mut e = verrou(&self.partage.etat);
             let e = &mut *e;
@@ -97,8 +104,15 @@ impl Moteur {
                 // Un programme libéré garde son seau le temps qu'il se vide.
                 seau.regler(e.limites.get(nom).copied().unwrap_or(ILLIMITE));
             }
+            e.debit_pc = pc.map(|ko| ko * 1000);
+            match (e.debit_pc, e.seau_pc.as_mut()) {
+                (Some(debit), None) => e.seau_pc = Some(Seau::nouveau(debit, Instant::now())),
+                (Some(debit), Some(seau)) => seau.regler(debit),
+                (None, Some(seau)) => seau.regler(ILLIMITE),
+                (None, None) => {}
+            }
         }
-        if limites.is_empty() {
+        if limites.is_empty() && pc.is_none() {
             self.arreter();
             return Ok(());
         }
@@ -122,6 +136,11 @@ impl Moteur {
             .seaux
             .get(nom)
             .map_or(0, |s| s.debit_mesure(Instant::now()))
+    }
+
+    /// Chemin complet du .exe d'un programme connecté.
+    pub fn chemin(&self, nom: &str) -> Option<String> {
+        verrou(&self.partage.etat).chemins.get(nom).cloned()
     }
 
     /// Octets passés et jetés pour un programme limité.
@@ -202,6 +221,7 @@ impl Moteur {
         unsafe { timeEndPeriod(1) };
         let mut e = verrou(&self.partage.etat);
         e.seaux.clear();
+        e.seau_pc = None;
         e.cibles.clear();
         e.connus.clear();
     }
@@ -228,9 +248,13 @@ fn relever(partage: &Partage) {
     e.connus.clear();
     e.applis.clear();
     e.proprietaires.clear();
+    e.chemins.clear();
     for (proto, port, pid) in lignes {
         e.connus.insert((proto, port));
-        if let Some(Some(nom)) = noms.get(&pid) {
+        if let Some(Some((nom, chemin))) = noms.get(&pid) {
+            if !e.chemins.contains_key(nom) {
+                e.chemins.insert(nom.clone(), chemin.clone());
+            }
             e.proprietaires.insert((proto, port), nom.clone());
             if e.limites.contains_key(nom) {
                 e.cibles.insert((proto, port), nom.clone());
@@ -260,7 +284,7 @@ fn fil_reception(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &Ato
         };
         echecs = 0;
         let paquet = &tampon[..n];
-        let mut sort = retenir(partage, paquet, &adresse);
+        let mut sort = retenir(partage, paquet, &adresse, false);
         if matches!(sort, Sort::Inconnu) {
             // Le premier paquet d'une connexion neuve arrive avant le relevé
             // périodique : on relève tout de suite (au plus 50 fois par seconde),
@@ -268,10 +292,10 @@ fn fil_reception(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &Ato
             if dernier_releve.elapsed() >= Duration::from_millis(20) {
                 relever(partage);
                 dernier_releve = Instant::now();
-                sort = retenir(partage, paquet, &adresse);
             } else {
                 partage.releve_demande.store(true, Ordering::Relaxed);
             }
+            sort = retenir(partage, paquet, &adresse, true);
         }
         if !matches!(sort, Sort::Retenu) {
             divert.envoyer(poignee, paquet, &adresse);
@@ -288,26 +312,53 @@ enum Sort {
     Inconnu,
 }
 
-/// Range le paquet dans le seau de son programme, s'il est limité.
-fn retenir(partage: &Partage, paquet: &[u8], adresse: &Adresse) -> Sort {
-    let Some(cle) = destination(paquet) else { return Sort::Libre };
+/// Range le paquet dans le seau de son programme s'il est limité, sinon dans
+/// celui du PC entier s'il l'est. `dernier_essai` : un port inconnu est alors
+/// traité comme celui d'un programme sans limite.
+fn retenir(partage: &Partage, paquet: &[u8], adresse: &Adresse, dernier_essai: bool) -> Sort {
+    let cle = destination(paquet);
     let mut e = verrou(&partage.etat);
     let e = &mut *e;
-    let Some(nom) = e.cibles.get(&cle) else {
-        return if e.connus.contains(&cle) { Sort::Libre } else { Sort::Inconnu };
+    let nouveau = || Paquet { donnees: paquet.to_vec(), adresse: *adresse };
+    let cible = match cle {
+        Some(cle) => e.cibles.get(&cle),
+        None => None,
     };
-    let Some(debit) = e.limites.get(nom).copied() else { return Sort::Libre };
-    if !e.seaux.contains_key(nom) {
-        e.seaux.insert(nom.clone(), Seau::nouveau(debit, Instant::now()));
+    if let Some(nom) = cible {
+        if let Some(debit) = e.limites.get(nom).copied() {
+            if !e.seaux.contains_key(nom) {
+                e.seaux.insert(nom.clone(), Seau::nouveau(debit, Instant::now()));
+            }
+            if let Some(seau) = e.seaux.get_mut(nom) {
+                let etait_vide = seau.est_vide();
+                // Un paquet refusé par le seau (file pleine) est abandonné : c'est voulu.
+                seau.pousser(paquet.len(), nouveau());
+                if etait_vide {
+                    partage.reveil.notify_all();
+                }
+                return Sort::Retenu;
+            }
+        }
     }
-    let Some(seau) = e.seaux.get_mut(nom) else { return Sort::Libre };
-    let etait_vide = seau.est_vide();
-    // Un paquet refusé par le seau (file pleine) est abandonné : c'est voulu.
-    seau.pousser(paquet.len(), Paquet { donnees: paquet.to_vec(), adresse: *adresse });
-    if etait_vide {
-        partage.reveil.notify_all();
+    let inconnu = match cle {
+        Some(cle) => !e.connus.contains(&cle),
+        None => false,
+    };
+    if !dernier_essai && inconnu {
+        return Sort::Inconnu;
     }
-    Sort::Retenu
+    // Programme sans limite propre : seule la limite du PC entier peut le retenir.
+    match (e.debit_pc, e.seau_pc.as_mut()) {
+        (Some(_), Some(seau)) => {
+            let etait_vide = seau.est_vide();
+            seau.pousser(paquet.len(), nouveau());
+            if etait_vide {
+                partage.reveil.notify_all();
+            }
+            Sort::Retenu
+        }
+        _ => Sort::Libre,
+    }
 }
 
 /// Compte les octets de chaque programme à partir des copies de paquets.
@@ -354,26 +405,46 @@ fn fil_ecoute(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &Atomic
 }
 
 fn fil_cadence(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &AtomicBool) {
+    let mut etage: Vec<Paquet> = Vec::new();
     let mut sortie: Vec<Paquet> = Vec::new();
-    let mut e = verrou(&partage.etat);
+    let mut garde = verrou(&partage.etat);
     loop {
         let arret = fin.load(Ordering::SeqCst);
         let maintenant = Instant::now();
         let mut en_attente = false;
-        for seau in e.seaux.values_mut() {
-            if arret {
-                seau.vider(&mut sortie);
-            } else {
-                seau.tirer(maintenant, &mut sortie);
-                en_attente |= !seau.est_vide();
+        {
+            let e = &mut *garde;
+            // Premier étage : la limite de chaque programme.
+            for seau in e.seaux.values_mut() {
+                if arret {
+                    seau.vider(&mut etage);
+                } else {
+                    seau.tirer(maintenant, &mut etage);
+                    en_attente |= !seau.est_vide();
+                }
+            }
+            // Second étage : la limite du PC entier, quand elle existe.
+            match e.seau_pc.as_mut() {
+                Some(pc) if arret => {
+                    pc.vider(&mut sortie);
+                    sortie.append(&mut etage);
+                }
+                Some(pc) => {
+                    for p in etage.drain(..) {
+                        pc.pousser_sans_jeter(p.donnees.len(), p);
+                    }
+                    pc.tirer(maintenant, &mut sortie);
+                    en_attente |= !pc.est_vide();
+                }
+                None => sortie.append(&mut etage),
             }
         }
         if !sortie.is_empty() {
-            drop(e);
+            drop(garde);
             for p in sortie.drain(..) {
                 divert.envoyer(poignee, &p.donnees, &p.adresse);
             }
-            e = verrou(&partage.etat);
+            garde = verrou(&partage.etat);
             if !arret {
                 // Des paquets ont pu arriver pendant l'envoi : on refait un tour
                 // avant de s'endormir, pour ne manquer aucun réveil.
@@ -384,9 +455,9 @@ fn fil_cadence(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &Atomi
             break;
         }
         let pause = Duration::from_millis(if en_attente { 2 } else { 200 });
-        e = partage
+        garde = partage
             .reveil
-            .wait_timeout(e, pause)
+            .wait_timeout(garde, pause)
             .unwrap_or_else(|p| p.into_inner())
             .0;
     }
