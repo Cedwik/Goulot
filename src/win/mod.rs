@@ -1,5 +1,6 @@
 //! Partie Windows de Goulot : démarrage, réglages sur le disque, mode d'essai.
 
+mod curseur;
 mod divert;
 mod icone;
 mod moteur;
@@ -93,6 +94,11 @@ pub fn principal() {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.get(1).map(String::as_str) == Some("--essai") {
         std::process::exit(essai(&dossier, &arguments[2..]));
+    }
+    if arguments.get(1).map(String::as_str) == Some("--apercu") {
+        // Montre seulement la fenêtre à curseur, sans rien limiter (contrôle de l'affichage).
+        unsafe { curseur::demander("steam.exe", Some(12_000)) };
+        return;
     }
     if deja_lance() {
         boite("Goulot est déjà lancé : son icône est près de l'horloge.");

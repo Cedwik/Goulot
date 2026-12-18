@@ -16,14 +16,15 @@ Les trois fichiers `goulot.exe`, `WinDivert.dll` et `WinDivert64.sys` doivent re
 Cliquer sur l'icône (carré avec une flèche vers le bas) :
 
 - **Limiter une application** : la liste des programmes connectés au réseau en ce moment.
-  Choisir un programme, puis un débit (de 50 Ko/s à 25 Mo/s).
+  Choisir un programme : une petite fenêtre s'ouvre au-dessus de l'horloge, avec un curseur
+  de 1 à 50 Mo/s. Régler à la souris ou aux flèches du clavier, puis **Appliquer**.
 - Les programmes limités apparaissent en haut du menu, avec leur limite et leur débit du moment.
-  **Sans limite** retire la limite.
+  **Changer la limite…** rouvre le curseur, **Sans limite** retire la limite.
 - **Quitter Goulot** rend tout le débit à tout le monde.
 
 L'icône est orange quand au moins une limite agit, grise sinon.
 Les limites sont gardées dans `reglages.json`, à côté de `goulot.exe`, et reprises au prochain lancement.
-Une valeur absente du menu peut y être écrite à la main (en Ko/s, de 10 à 1 000 000), Goulot fermé.
+Une valeur hors du curseur peut y être écrite à la main (en Ko/s, de 10 à 1 000 000), Goulot fermé.
 
 ## Bon à savoir
 

@@ -4,8 +4,6 @@
 
 use std::collections::BTreeMap;
 
-/// Limites proposées dans le menu, en Ko/s.
-pub const PRESELECTIONS: [u64; 9] = [50, 100, 250, 500, 1000, 2000, 5000, 10_000, 25_000];
 pub const DEBIT_MIN_KO: u64 = 10;
 pub const DEBIT_MAX_KO: u64 = 1_000_000;
 pub const TAILLE_MAX_FICHIER: u64 = 65_536;

@@ -82,6 +82,21 @@ jobs:
           Stop-Process -Id $icone.Id -Force
           "goulot.exe tournait toujours après 6 secondes"
 
+      - name: Aperçu de la fenêtre à curseur (capture d'écran)
+        continue-on-error: true
+        run: |
+          $apercu = Start-Process -FilePath paquet\Goulot\goulot.exe -ArgumentList "--apercu" -PassThru
+          Start-Sleep -Seconds 4
+          if ($apercu.HasExited) { throw "la fenêtre à curseur s'est fermée toute seule" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+          $dessin = [System.Drawing.Graphics]::FromImage($image)
+          $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+          $image.Save("$PWD\apercu-curseur.png")
+          Stop-Process -Id $apercu.Id -Force
+          "capture de $($ecran.Width) x $($ecran.Height)"
+
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,7 +105,9 @@ jobs:
           $numero = "${{ github.run_number }}"
           Remove-Item paquet\Goulot\reglages.json -ErrorAction SilentlyContinue
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
-          gh release create "v$version-construction-$numero" "Goulot-$version.zip" `
+          $fichiers = @("Goulot-$version.zip")
+          if (Test-Path apercu-curseur.png) { $fichiers += "apercu-curseur.png" }
+          gh release create "v$version-construction-$numero" @fichiers `
             --target "${{ github.sha }}" `
             --title "Goulot $version (construction n° $numero)" `
             --notes "Dézipper, puis lancer goulot.exe (voir LISEZMOI.txt dans le dossier)."

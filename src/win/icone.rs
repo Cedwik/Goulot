@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 
 use goulot::dessin;
-use goulot::reglages::{libelle_debit, PRESELECTIONS};
+use goulot::reglages::libelle_debit;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -16,17 +16,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
-    HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
+    HICON, HMENU, ICONINFO, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
     WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
-use super::{boite, large, Appli, VERSION};
+use super::{boite, curseur, large, Appli, VERSION};
 
 const MESSAGE_ICONE: u32 = WM_APP + 1;
 
 enum Action {
-    Limiter(String, Option<u64>),
+    /// Ouvre la fenêtre à curseur pour ce programme.
+    Regler(String),
+    Liberer(String),
     Quitter,
 }
 
@@ -195,17 +197,14 @@ unsafe fn ouvrir_menu(fenetre: HWND) {
             Some(Action::Quitter) => {
                 DestroyWindow(fenetre);
             }
-            Some(Action::Limiter(nom, ko)) => {
-                // L'emprunt est rendu avant d'afficher une boîte de message.
-                let erreur = FENETRE.with_borrow_mut(|f| {
-                    f.as_mut().and_then(|f| {
-                        f.appli.limiter(nom, *ko);
-                        f.appli.erreur.clone()
-                    })
+            Some(Action::Liberer(nom)) => changer(fenetre, nom, None),
+            Some(Action::Regler(nom)) => {
+                let actuel = FENETRE.with_borrow(|f| {
+                    f.as_ref().and_then(|f| f.appli.reglages.limites.get(nom).copied())
                 });
-                poser_icone(fenetre, NIM_MODIFY);
-                if let Some(message) = erreur {
-                    boite(&message);
+                // Aucun emprunt n'est tenu pendant que la fenêtre à curseur est ouverte.
+                if let Some(mo) = curseur::demander(nom, actuel) {
+                    changer(fenetre, nom, Some(mo * 1000));
                 }
             }
             None => {}
@@ -214,29 +213,25 @@ unsafe fn ouvrir_menu(fenetre: HWND) {
     MENU_OUVERT.set(false);
 }
 
+/// Pose ou retire une limite, met l'icône à jour et signale une erreur du pilote.
+unsafe fn changer(fenetre: HWND, nom: &str, ko: Option<u64>) {
+    // L'emprunt est rendu avant d'afficher une boîte de message.
+    let erreur = FENETRE.with_borrow_mut(|f| {
+        f.as_mut().and_then(|f| {
+            f.appli.limiter(nom, ko);
+            f.appli.erreur.clone()
+        })
+    });
+    poser_icone(fenetre, NIM_MODIFY);
+    if let Some(message) = erreur {
+        boite(&message);
+    }
+}
+
 unsafe fn ligne(menu: HMENU, drapeaux: u32, identifiant: usize, texte: &str) {
     // Dans un menu, « & » souligne la lettre suivante : on le double pour l'afficher.
     let texte = large(&texte.replace('&', "&&"));
     AppendMenuW(menu, drapeaux, identifiant, texte.as_ptr());
-}
-
-/// Sous-menu des débits pour un programme. `actuel` : sa limite en Ko/s, s'il en a une.
-unsafe fn menu_debits(nom: &str, actuel: Option<u64>, actions: &mut Vec<Action>) -> HMENU {
-    let menu = CreatePopupMenu();
-    let mut choix = |texte: &str, ko: Option<u64>| {
-        actions.push(Action::Limiter(nom.to_string(), ko));
-        let coche = if ko == actuel { MF_CHECKED } else { 0 };
-        ligne(menu, MF_STRING | coche, actions.len(), texte);
-    };
-    choix("Sans limite", None);
-    for ko in PRESELECTIONS {
-        choix(&libelle_debit(ko), Some(ko));
-    }
-    // Une limite écrite à la main dans reglages.json reste visible.
-    if let Some(ko) = actuel.filter(|ko| !PRESELECTIONS.contains(ko)) {
-        choix(&libelle_debit(ko), Some(ko));
-    }
-    menu
 }
 
 unsafe fn construire(appli: &Appli) -> (HMENU, Vec<Action>) {
@@ -253,7 +248,11 @@ unsafe fn construire(appli: &Appli) -> (HMENU, Vec<Action>) {
         ligne(menu, MF_STRING | MF_GRAYED, 0, "Aucune application limitée");
     }
     for (nom, ko) in limites {
-        let sous_menu = menu_debits(nom, Some(*ko), &mut actions);
+        let sous_menu = CreatePopupMenu();
+        actions.push(Action::Regler(nom.clone()));
+        ligne(sous_menu, MF_STRING, actions.len(), "Changer la limite…");
+        actions.push(Action::Liberer(nom.clone()));
+        ligne(sous_menu, MF_STRING, actions.len(), "Sans limite");
         let constate = libelle_debit(appli.moteur.mesure(nom) / 1000);
         let texte = format!("{nom} : {} au plus (en ce moment {constate})", libelle_debit(*ko));
         ligne(menu, MF_POPUP, sous_menu as usize, &texte);
@@ -264,8 +263,8 @@ unsafe fn construire(appli: &Appli) -> (HMENU, Vec<Action>) {
     let mut vide = true;
     for nom in appli.moteur.applications() {
         if !limites.contains_key(&nom) {
-            let sous_menu = menu_debits(&nom, None, &mut actions);
-            ligne(autres, MF_POPUP, sous_menu as usize, &nom);
+            ligne(autres, MF_STRING, actions.len() + 1, &nom);
+            actions.push(Action::Regler(nom));
             vide = false;
         }
     }
