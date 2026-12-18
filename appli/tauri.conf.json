@@ -1,6 +1,6 @@
 {
   "productName": "Goulot",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "identifier": "be.albatapp.goulot",
   "build": {
     "frontendDist": "ui"

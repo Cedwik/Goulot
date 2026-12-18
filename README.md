@@ -11,9 +11,8 @@ un programme précis (Steam, un navigateur, LM Studio…) ou le PC entier.
 3. Lancer `goulot.exe` et accepter la demande de droits administrateur.
 
 Les fichiers `goulot.exe`, `WinDivert.dll` et `WinDivert64.sys` doivent rester ensemble.
-Goulot crée à côté d'eux `reglages.json` (vos limites) et un dossier `donnees` (fichiers de sa fenêtre).
-Si Windows ou l'antivirus refuse ce dossier, les fichiers de la fenêtre vont dans votre profil
-(`%LOCALAPPDATA%\be.albatapp.goulot`) ; Goulot le note alors dans `fenetre-dans-le-profil.txt`.
+Goulot crée à côté d'eux `reglages.json` (vos limites). Les fichiers de sa fenêtre vont dans votre
+profil Windows (`%LOCALAPPDATA%\be.albatapp.goulot`).
 Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 
 ## Utilisation
@@ -60,15 +59,16 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
   Windows. Elle ne charge rien d'internet, ne peut exécuter que ses propres scripts, et ne peut
   adresser au moteur que sept demandes, toutes vérifiées avant d'être appliquées.
 - Goulot tourne avec les droits administrateur (le pilote l'impose), fenêtre comprise.
-  Dans `C:\Program Files\`, seul un administrateur peut remplacer ses fichiers, ses réglages et les
-  données de sa fenêtre : c'est pourquoi ce dossier est conseillé.
+  Dans `C:\Program Files\`, seul un administrateur peut remplacer ses fichiers et ses réglages :
+  c'est pourquoi ce dossier est conseillé. Les données de la fenêtre, elles, sont dans votre profil
+  (le composant WebView2 refuse de travailler dans `Program Files`).
 - Certains antivirus signalent WinDivert, parce que des outils douteux s'en servent aussi.
   L'option Windows « Intégrité de la mémoire » peut le bloquer ; Goulot l'indique alors.
 
 ## Désinstallation
 
 Dans les réglages, désactiver « Lancer Goulot avec Windows », quitter Goulot, puis supprimer son
-dossier. Le pilote se décharge à la fermeture (au plus tard au redémarrage de Windows).
+dossier et `%LOCALAPPDATA%\be.albatapp.goulot`. Le pilote se décharge à la fermeture (au plus tard au redémarrage de Windows).
 
 ## Fabrication
 

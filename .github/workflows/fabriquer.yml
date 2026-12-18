@@ -117,6 +117,9 @@ jobs:
           $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
           $image.Save("$PWD\apercu-principale.png")
           "capture de $($ecran.Width) x $($ecran.Height)"
+          $profil = Test-Path "$env:LOCALAPPDATA\be.albatapp.goulot\EBWebView"
+          "données de la fenêtre dans le profil : $profil ; à côté de goulot.exe : $(Test-Path paquet\Goulot\donnees)"
+          if (-not $profil) { throw "la fenêtre n'a pas rangé ses données dans le profil" }
           if ($goulot.HasExited) {
             Get-Content paquet\Goulot\goulot-erreur.txt -Encoding utf8 -ErrorAction SilentlyContinue
             throw "goulot.exe s'est arrêté pendant l'essai (code $($goulot.ExitCode))"
@@ -129,31 +132,6 @@ jobs:
           if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt de Goulot" }
           exit 0
 
-      - name: Fenêtre de secours (dossier de données refusé)
-        run: |
-          # Un fichier à la place du dossier « donnees » : le navigateur intégré ne peut pas s'y installer.
-          Remove-Item paquet\Goulot\donnees -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item paquet\Goulot\goulot-erreur.txt -ErrorAction SilentlyContinue
-          "obstacle" | Out-File -Encoding ascii paquet\Goulot\donnees
-          $goulot = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru
-          Start-Sleep -Seconds 10
-          $fenetre = (Get-Process -Id $goulot.Id -ErrorAction SilentlyContinue).MainWindowTitle
-          "titre de la fenêtre : '$fenetre'"
-          Get-Content paquet\Goulot\goulot-erreur.txt -Encoding utf8 -ErrorAction SilentlyContinue
-          if ($goulot.HasExited) { throw "goulot.exe s'est arrêté (code $($goulot.ExitCode))" }
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
-          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
-          $image.Save("$PWD\apercu-secours.png")
-          Stop-Process -Id $goulot.Id -Force
-          Remove-Item paquet\Goulot\donnees -Force
-          # Preuve que la fenêtre de secours a servi : le navigateur intégré s'est installé dans le profil.
-          $secours = Test-Path "$env:LOCALAPPDATA\be.albatapp.goulot\EBWebView"
-          "dossier de secours créé : $secours"
-          Get-ChildItem "$env:LOCALAPPDATA\be.albatapp.goulot" -ErrorAction SilentlyContinue | Format-Table Name
-          if (-not $secours) { throw "la fenêtre de secours ne s'est pas ouverte" }
-
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -161,14 +139,12 @@ jobs:
           $version = (Select-String -Path appli\Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           $numero = "${{ github.run_number }}"
           # Rien de l'essai ne part dans le zip : ni réglages, ni données du navigateur intégré.
-          Remove-Item paquet\Goulot\reglages.json, paquet\Goulot\reglages.tmp, paquet\Goulot\goulot-erreur.txt, paquet\Goulot\fenetre-dans-le-profil.txt -ErrorAction SilentlyContinue
+          Remove-Item paquet\Goulot\reglages.json, paquet\Goulot\reglages.tmp, paquet\Goulot\goulot-erreur.txt -ErrorAction SilentlyContinue
           Remove-Item paquet\Goulot\donnees -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
           $fichiers = @("Goulot-$version.zip")
-          foreach ($image in "apercu-principale.png", "apercu-secours.png") {
-            if (Test-Path $image) { $fichiers += $image }
-          }
+          if (Test-Path apercu-principale.png) { $fichiers += "apercu-principale.png" }
           gh release create "v$version-construction-$numero" @fichiers `
             --target "${{ github.sha }}" `
             --title "Goulot $version (construction n° $numero)" `
