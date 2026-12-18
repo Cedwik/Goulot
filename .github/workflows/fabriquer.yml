@@ -26,8 +26,7 @@ jobs:
       - name: Tests du cœur
         run: cargo test --locked
 
-      - name: Remarques de clippy
-        continue-on-error: true
+      - name: Clippy, sans aucune remarque
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Fabrication

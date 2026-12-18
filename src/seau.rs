@@ -49,9 +49,11 @@ impl<P> Seau<P> {
         (self.debit as f64 * 0.05).max(1500.0)
     }
 
-    /// Taille maximale de la file : une demi-seconde de débit, au moins 48 Ko.
+    /// Taille maximale de la file : une seconde de débit, au moins 64 Ko.
+    /// Plus elle est longue, moins on jette de paquets (donc moins de renvois
+    /// inutiles par le serveur), au prix d'un peu de retard pour ce programme.
     fn plafond(&self) -> usize {
-        (self.debit / 2).max(48_000).min(usize::MAX as u64) as usize
+        self.debit.max(64_000).min(usize::MAX as u64) as usize
     }
 
     pub fn regler(&mut self, debit: u64) {
@@ -188,7 +190,7 @@ mod tests {
         for _ in 0..10_000 {
             s.pousser(1500, ());
         }
-        assert!(s.en_file <= 50_000 + 1500);
+        assert!(s.en_file <= 100_000 + 1500);
         // Un paquet plus gros que la file passe quand même si elle est vide.
         let mut s: Seau<()> = Seau::nouveau(10_000, depart);
         assert!(s.pousser(64_000, ()));

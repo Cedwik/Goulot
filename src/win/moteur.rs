@@ -5,6 +5,7 @@
 //! - « réception » lit chaque paquet et le range dans le seau de son programme ;
 //! - « cadence » relâche les paquets des seaux (lui seul, pour garder l'ordre) ;
 //! - « relevé » met à jour la correspondance port → programme.
+//!
 //! Sans aucune limite, le pilote est fermé : Goulot ne touche plus au réseau.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -185,6 +186,7 @@ fn relever(partage: &Partage) {
 fn fil_reception(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &AtomicBool) {
     let mut tampon = vec![0u8; PAQUET_MAX];
     let mut echecs = 0u32;
+    let mut dernier_releve = Instant::now();
     loop {
         let mut adresse = Adresse::vide();
         let Some(n) = divert.recevoir(poignee, &mut tampon, &mut adresse) else {
@@ -201,36 +203,54 @@ fn fil_reception(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &Ato
         };
         echecs = 0;
         let paquet = &tampon[..n];
-        if !retenir(partage, paquet, &adresse) {
+        let mut sort = retenir(partage, paquet, &adresse);
+        if matches!(sort, Sort::Inconnu) {
+            // Le premier paquet d'une connexion neuve arrive avant le relevé
+            // périodique : on relève tout de suite (au plus 50 fois par seconde),
+            // sinon le début du téléchargement échapperait à la limite.
+            if dernier_releve.elapsed() >= Duration::from_millis(20) {
+                relever(partage);
+                dernier_releve = Instant::now();
+                sort = retenir(partage, paquet, &adresse);
+            } else {
+                partage.releve_demande.store(true, Ordering::Relaxed);
+            }
+        }
+        if !matches!(sort, Sort::Retenu) {
             divert.envoyer(poignee, paquet, &adresse);
         }
     }
 }
 
-/// Range le paquet dans le seau de son programme. `false` : il n'est pas limité.
-fn retenir(partage: &Partage, paquet: &[u8], adresse: &Adresse) -> bool {
-    let Some(cle) = destination(paquet) else { return false };
+enum Sort {
+    /// Rangé dans un seau (ou jeté par lui).
+    Retenu,
+    /// Programme non limité.
+    Libre,
+    /// Port absent du dernier relevé : sans doute une connexion toute neuve.
+    Inconnu,
+}
+
+/// Range le paquet dans le seau de son programme, s'il est limité.
+fn retenir(partage: &Partage, paquet: &[u8], adresse: &Adresse) -> Sort {
+    let Some(cle) = destination(paquet) else { return Sort::Libre };
     let mut e = verrou(&partage.etat);
     let e = &mut *e;
     let Some(nom) = e.cibles.get(&cle) else {
-        if !e.connus.contains(&cle) {
-            // Port ouvert depuis le dernier relevé : on en redemande un.
-            partage.releve_demande.store(true, Ordering::Relaxed);
-        }
-        return false;
+        return if e.connus.contains(&cle) { Sort::Libre } else { Sort::Inconnu };
     };
-    let Some(debit) = e.limites.get(nom).copied() else { return false };
+    let Some(debit) = e.limites.get(nom).copied() else { return Sort::Libre };
     if !e.seaux.contains_key(nom) {
         e.seaux.insert(nom.clone(), Seau::nouveau(debit, Instant::now()));
     }
-    let Some(seau) = e.seaux.get_mut(nom) else { return false };
+    let Some(seau) = e.seaux.get_mut(nom) else { return Sort::Libre };
     let etait_vide = seau.est_vide();
     // Un paquet refusé par le seau (file pleine) est abandonné : c'est voulu.
     seau.pousser(paquet.len(), Paquet { donnees: paquet.to_vec(), adresse: *adresse });
     if etait_vide {
         partage.reveil.notify_all();
     }
-    true
+    Sort::Retenu
 }
 
 fn fil_cadence(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &AtomicBool) {
@@ -275,10 +295,10 @@ fn fil_cadence(divert: &Divert, poignee: Poignee, partage: &Partage, fin: &Atomi
 fn fil_releve(partage: &Partage, fin: &AtomicBool) {
     let mut depuis = 0u32;
     while !fin.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(20));
         depuis += 1;
         // Au moins une fois par seconde, et sans attendre si un port inconnu est apparu.
-        if partage.releve_demande.swap(false, Ordering::Relaxed) || depuis >= 5 {
+        if partage.releve_demande.swap(false, Ordering::Relaxed) || depuis >= 50 {
             relever(partage);
             depuis = 0;
         }

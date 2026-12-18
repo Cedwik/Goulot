@@ -97,7 +97,7 @@ unsafe fn creer_icone(couleur: u32) -> HICON {
     let cote = dessin::COTE as i32;
     let points = dessin::icone(couleur);
     // Masque : un bit par point, 1 = transparent.
-    let mut masque = vec![0u8; dessin::COTE * dessin::COTE / 8];
+    let mut masque = [0u8; dessin::COTE * dessin::COTE / 8];
     for (i, point) in points.iter().enumerate() {
         if *point == 0 {
             masque[i / 8] |= 0x80 >> (i % 8);
