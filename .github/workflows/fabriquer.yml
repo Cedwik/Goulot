@@ -94,7 +94,10 @@ jobs:
             Out-File -Encoding ascii paquet\Goulot\reglages.json
           $goulot = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru
           Start-Sleep -Seconds 8
-          if ($goulot.HasExited) { throw "goulot.exe s'est arrêté tout seul (code $($goulot.ExitCode))" }
+          if ($goulot.HasExited) {
+            Get-Content paquet\Goulot\goulot-erreur.txt -Encoding utf8 -ErrorAction SilentlyContinue
+            throw "goulot.exe s'est arrêté tout seul (code $($goulot.ExitCode))"
+          }
           $reception = Start-Process curl.exe -PassThru -WindowStyle Hidden `
             -ArgumentList "-s", "-o", "NUL", "--max-time", "14", $env:GROS_FICHIER
           Start-Sleep -Seconds 9
@@ -121,7 +124,7 @@ jobs:
           $version = (Select-String -Path appli\Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           $numero = "${{ github.run_number }}"
           # Rien de l'essai ne part dans le zip : ni réglages, ni données du navigateur intégré.
-          Remove-Item paquet\Goulot\reglages.json, paquet\Goulot\reglages.tmp -ErrorAction SilentlyContinue
+          Remove-Item paquet\Goulot\reglages.json, paquet\Goulot\reglages.tmp, paquet\Goulot\goulot-erreur.txt -ErrorAction SilentlyContinue
           Remove-Item paquet\Goulot\donnees -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"

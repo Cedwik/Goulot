@@ -362,6 +362,11 @@ pub fn principal() {
     else {
         return;
     };
+    // Une panne imprévue laisse une trace lisible à côté de goulot.exe, au lieu de disparaître sans un mot.
+    let journal = dossier.join("goulot-erreur.txt");
+    std::panic::set_hook(Box::new(move |panne| {
+        let _ = std::fs::write(&journal, format!("Goulot {VERSION} s'est arrêté sur une erreur :\r\n{panne}\r\n"));
+    }));
     let arguments: Vec<String> = std::env::args().collect();
     match arguments.get(1).map(String::as_str) {
         Some("--essai") => std::process::exit(essai(&dossier, &arguments[2..])),
