@@ -148,7 +148,11 @@ jobs:
           $image.Save("$PWD\apercu-secours.png")
           Stop-Process -Id $goulot.Id -Force
           Remove-Item paquet\Goulot\donnees -Force
-          if ($fenetre -ne "Goulot") { throw "la fenêtre de secours ne s'est pas ouverte" }
+          # Preuve que la fenêtre de secours a servi : le navigateur intégré s'est installé dans le profil.
+          $secours = Test-Path "$env:LOCALAPPDATA\be.albatapp.goulot\EBWebView"
+          "dossier de secours créé : $secours"
+          Get-ChildItem "$env:LOCALAPPDATA\be.albatapp.goulot" -ErrorAction SilentlyContinue | Format-Table Name
+          if (-not $secours) { throw "la fenêtre de secours ne s'est pas ouverte" }
 
       - name: Publication
         env:
