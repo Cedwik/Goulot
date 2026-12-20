@@ -49,7 +49,10 @@ impl Sonde {
         let ram_propre = unsafe {
             let mut compteurs: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
             let taille = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+            // Un Windows plus ancien accepte la demande sans remplir ce compteur : il reste alors à zéro,
+            // ce qui n'arrive jamais pour un programme en route.
             K32GetProcessMemoryInfo(GetCurrentProcess(), (&mut compteurs as *mut PROCESS_MEMORY_COUNTERS_EX2).cast(), taille) != 0
+                && compteurs.PrivateWorkingSetSize > 0
         };
         Sonde {
             ram_propre,
