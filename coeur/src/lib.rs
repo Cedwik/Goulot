@@ -4,6 +4,7 @@ pub mod base64;
 pub mod debits;
 pub mod icone;
 pub mod liaison;
+pub mod memoire;
 pub mod paquet;
 pub mod reglages;
 pub mod seau;

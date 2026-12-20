@@ -10,6 +10,14 @@
     ['crossdeviceservice.exe', 0, 0], ['un nom de programme vraiment très long pour voir.exe', 0, 0],
     ['<b>balise</b>.exe', 0, 0],
   ];
+  // Onglet Mémoire : nom, RAM (Mo), VRAM (Mo), coïncidences avec l'ouverture d'un outil de contrôle.
+  const memoire = [
+    ['lm studio.exe', 6349, 8602, 0], ['wow.exe', 4915, 1126, 0], ['chrome.exe', 3174, 307, 0],
+    ['winhelper32.exe', 1946, 0, 2], ['bdservicehost.exe', 614, 0, 0], ['discord.exe', 512, 102, 0],
+    ['explorer.exe', 307, 102, 0], ['svchost.exe', 300, 0, 1], ['spotify.exe', 205, 0, 0], ['goulot.exe', 14, 0, 0],
+    ['un nom de programme vraiment très long pour voir.exe', 9, 0, 0], ['<b>balise</b>.exe', 8, 0, 0],
+  ];
+  const seuils = new Map([['lm studio.exe', 12288], ['chrome.exe', 2048]]);
   window.__appels = [];
   const invoke = async (commande, p) => {
     window.__appels.push([commande, p]);
@@ -35,6 +43,35 @@
       const o = new Uint8Array(4096);
       for (let i = 0; i < 1024; i++) o.set([242, 193, 78, ((i % 32) - 16) ** 2 + ((i >> 5) - 16) ** 2 < 220 ? 255 : 0], i * 4);
       return btoa(String.fromCharCode(...o));
+    }
+    if (commande === 'memoire') {
+      const GO = 2 ** 30, MO = 2 ** 20;
+      const lignes = memoire.map(([nom, ram, vram, coincidences]) => {
+        const seuil = seuils.has(nom) ? seuils.get(nom) : null;
+        const ligne = { nom, ram: ram * MO, vram: vram * MO, seuil, depasse: seuil !== null && ram > seuil, coincidences };
+        if (p.courbes) ligne.courbe = Array.from({ length: nom === 'wow.exe' ? 12 : 60 }, (_, i) => Math.round(ram * (0.6 + 0.4 * i / 60)));
+        return ligne;
+      });
+      const reponse = { ram_utilisee: 18.5 * GO, ram_totale: 32 * GO, vram_utilisee: 9.6 * GO, vram_totale: window.__sansCarte ? null : 12 * GO,
+        ecart: 0.4 * GO, ecart_hausse: 0, propre: { ram: 14 * MO, processeur: 0.2 }, lignes };
+      if (window.__sansCarte) { reponse.vram_utilisee = 0; for (const l of lignes) l.vram = 0; }
+      if (p.courbes) reponse.courbe = Array.from({ length: 60 }, (_, i) => [17000 + i * 30, i < 20 ? 1200 : 9800]);
+      return reponse;
+    }
+    if (commande === 'detail') {
+      const trouve = memoire.find((m) => m[0] === p.nom);
+      if (!trouve) throw 'Ce programme n\u2019est plus suivi.';
+      const [nom, ram, vram, coincidences] = trouve;
+      const MO = 2 ** 20;
+      const serie = (n) => Array.from({ length: n }, (_, i) => [Math.round(i < n / 3 ? ram * 0.3 : ram), Math.round(i < n / 3 ? vram * 0.1 : vram)]);
+      return { nom, ram: ram * MO, vram: vram * MO, processeur: 3.5, processus: 2, debut: Date.now() - 5400000,
+        pic_ram: ram * 1.05 * MO, pic_vram: vram * MO, seuil: seuils.has(nom) ? seuils.get(nom) : null, coincidences,
+        raison: coincidences ? 'processeur passé de 38 % à 0 % à l\u2019ouverture d\u2019un outil de contrôle' : null,
+        heure: serie(60), jour: serie(8), semaine: [], chemin: nom === 'svchost.exe' ? null : 'C:\\Program Files\\Essai\\' + nom };
+    }
+    if (commande === 'seuil') {
+      if (p.mo !== null && (p.mo < 100 || p.mo > 1000000)) throw 'Seuil refusé.';
+      if (p.mo === null) seuils.delete(p.nom); else seuils.set(p.nom, p.mo);
     }
     return null;
   };

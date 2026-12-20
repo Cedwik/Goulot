@@ -145,6 +145,40 @@ jobs:
           if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt du moteur" }
           exit 0
 
+      - name: Relevé de mémoire (un programme qui occupe 400 Mo est mesuré)
+        timeout-minutes: 5
+        run: |
+          # Windows PowerShell (powershell.exe) réserve 400 Mo et y écrit, pour qu'ils soient vraiment en RAM.
+          $gourmand = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command",
+            "`$m = New-Object byte[] 419430400; for (`$i = 0; `$i -lt `$m.Length; `$i += 4096) { `$m[`$i] = 1 }; Start-Sleep -Seconds 40"
+          Start-Sleep -Seconds 12
+          $essai = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru `
+            -ArgumentList "--essai-memoire", "powershell.exe", "$PWD\memoire.txt"
+          $essai.WaitForExit(60000) | Out-Null
+          $rapport = Get-Content memoire.txt -Encoding utf8
+          $rapport
+          Stop-Process -Id $gourmand.Id -Force -ErrorAction SilentlyContinue
+          if ($essai.ExitCode -ne 0) { throw "le relevé de mémoire a échoué (code $($essai.ExitCode))" }
+          $ligne = $rapport | Where-Object { $_ -like "powershell.exe : *" }
+          $mo = [int](($ligne -split " ")[2])
+          if ($mo -lt 400 -or $mo -gt 1500) { throw "powershell.exe mesuré à $mo Mo : hors de la fourchette attendue (400 à 1500)" }
+          "powershell.exe : $mo Mo mesurés pour 400 Mo réservés"
+
+      - name: Notification de Windows (capture d'écran)
+        run: |
+          $annonce = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru -ArgumentList "--essai-annonce"
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+          $dessin = [System.Drawing.Graphics]::FromImage($image)
+          $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+          $image.Save("$PWD\apercu-annonce.png")
+          if ($annonce.HasExited) { throw "la notification n'a pas tenu : goulot.exe est déjà sorti (code $($annonce.ExitCode))" }
+          $annonce.WaitForExit(30000) | Out-Null
+          if (-not $annonce.HasExited) { Stop-Process -Id $annonce.Id -Force; throw "la notification n'a pas été retirée" }
+          "notification montrée puis retirée"
+
       - name: La vraie fenêtre, pendant un téléchargement limité à 2 Mo/s (capture d'écran)
         run: |
           # Réglages d'essai : curl.exe limité à 2 Mo/s, pour voir la limite agir dans la fenêtre.
@@ -183,6 +217,25 @@ jobs:
           if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt de Goulot" }
           exit 0
 
+      - name: L'onglet Mémoire dans la vraie fenêtre (capture d'écran)
+        run: |
+          $goulot = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru -ArgumentList "--memoire"
+          Start-Sleep -Seconds 14
+          if ($goulot.HasExited) {
+            Get-Content paquet\Goulot\goulot-erreur.txt -Encoding utf8 -ErrorAction SilentlyContinue
+            throw "goulot.exe s'est arrêté tout seul (code $($goulot.ExitCode))"
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+          $dessin = [System.Drawing.Graphics]::FromImage($image)
+          $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+          $image.Save("$PWD\apercu-memoire.png")
+          Stop-Process -Id $goulot.Id -Force
+          Start-Sleep -Seconds 3
+          if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
+          exit 0
+
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -195,7 +248,9 @@ jobs:
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
           $fichiers = @("Goulot-$version.zip")
-          if (Test-Path apercu-principale.png) { $fichiers += "apercu-principale.png" }
+          foreach ($apercu in "apercu-principale.png", "apercu-memoire.png", "apercu-annonce.png") {
+            if (Test-Path $apercu) { $fichiers += $apercu }
+          }
           gh release create "v$version-construction-$numero" @fichiers `
             --target "${{ github.sha }}" `
             --title "Goulot $version (construction n° $numero)" `

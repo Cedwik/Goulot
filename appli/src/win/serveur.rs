@@ -8,23 +8,52 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use goulot_coeur::base64;
 use goulot_coeur::debits::{self, Cumuls, Ligne};
 use goulot_coeur::liaison::{self, Demande};
+use goulot_coeur::memoire::Suivi;
 use goulot_coeur::reglages::{self, Limite, Reglages};
 use serde_json::{json, Value};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
 use super::divert::Divert;
 use super::moteur::Moteur;
+use super::sonde::Sonde;
 use super::tuyau::Serveur;
-use super::{boite, demarrage, icones, PC, VERSION};
+use super::{boite, demarrage, icones, ports, PC, VERSION};
 
 /// Sans fenêtre au bout de ce délai, le moteur s'arrête : il ne reste jamais seul.
 const ATTENTE_FENETRE: Duration = Duration::from_secs(60);
+/// Rythme des relevés de mémoire : fenêtre visible, puis fenêtre rangée.
+const RELEVE_VISIBLE: Duration = Duration::from_secs(2);
+const RELEVE_RANGE: Duration = Duration::from_secs(5);
+
+/// Le suivi de la mémoire, tenu à jour par son propre fil même fenêtre rangée.
+#[derive(Default)]
+struct Memoire {
+    suivi: Mutex<Suivi>,
+    visible: AtomicBool,
+}
+
+impl Memoire {
+    fn suivi(&self) -> MutexGuard<'_, Suivi> {
+        self.suivi.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn fil_memoire(memoire: &Memoire) {
+    let sonde = Sonde::nouvelle();
+    let depart = Instant::now();
+    loop {
+        // Le relevé se fait sans tenir le verrou : les demandes de la fenêtre n'attendent pas.
+        let (mesures, totaux) = sonde.relever();
+        memoire.suivi().relever(depart.elapsed().as_secs_f64(), &mesures, totaux);
+        std::thread::sleep(if memoire.visible.load(Ordering::Relaxed) { RELEVE_VISIBLE } else { RELEVE_RANGE });
+    }
+}
 
 struct Interne {
     moteur: Moteur,
@@ -38,6 +67,7 @@ struct Interne {
     lignes: Vec<Ligne>,
     /// Icônes déjà lues (`None` : ce programme n'en a pas).
     icones: HashMap<String, Option<String>>,
+    memoire: Arc<Memoire>,
 }
 
 fn lire_reglages(chemin: &Path) -> Reglages {
@@ -90,14 +120,55 @@ impl Interne {
                 if let Err(message) = self.moteur.surveiller(true) {
                     self.erreur = Some(message);
                 }
+                self.memoire.visible.store(true, Ordering::Relaxed);
+                // Ouvrir Goulot, c'est ouvrir un outil de contrôle : un programme qui se cache réagit.
+                self.memoire.suivi().fenetre_ouverte();
             }
             Demande::Surveiller { actif: false } => {
                 let _ = self.moteur.surveiller(false);
                 self.avant = None;
                 self.lignes.clear();
+                self.memoire.visible.store(false, Ordering::Relaxed);
+            }
+            Demande::Memoire { courbes } => return Ok(self.memoire.suivi().liste(courbes)),
+            Demande::Detail { nom } => return self.detail(&nom),
+            Demande::Seuil { nom, mo } => self.seuil(&nom, mo)?,
+            Demande::Alertes => {
+                let alertes = self.memoire.suivi().alertes();
+                return Ok(alertes.iter().map(|a| json!({ "titre": a.titre, "texte": a.texte })).collect());
             }
         }
         Ok(Value::Null)
+    }
+
+    /// Emplacement du fichier d'un programme en route, d'après l'un de ses processus.
+    fn emplacement(&self, nom: &str) -> Option<String> {
+        let pid = self.memoire.suivi().pid(nom)?;
+        // Le numéro a pu être repris par un autre programme depuis le relevé : on vérifie le nom.
+        ports::nom_processus(pid).filter(|(trouve, _)| trouve == nom).map(|(_, chemin)| chemin)
+    }
+
+    /// Mémoire d'un programme : valeurs du moment, historique, emplacement du fichier.
+    fn detail(&self, nom: &str) -> Result<Value, String> {
+        let nom = reglages::normaliser(nom).ok_or("Nom de programme refusé.")?;
+        let mut detail = self.memoire.suivi().detail(&nom).ok_or("Ce programme n'est plus suivi.")?;
+        detail["chemin"] = self.emplacement(&nom).map_or(Value::Null, Value::String);
+        Ok(detail)
+    }
+
+    /// Pose (`mo`) ou retire (`None`) le seuil d'alerte de mémoire d'un programme.
+    fn seuil(&mut self, nom: &str, mo: Option<u64>) -> Result<(), String> {
+        let nom = reglages::normaliser(nom).ok_or("Nom de programme refusé.")?;
+        if !self.reglages.poser_seuil(&nom, mo) {
+            return Err(if mo.is_some_and(reglages::seuil_valide) {
+                "Trop de seuils : retirez-en un avant d'en ajouter.".to_string()
+            } else {
+                "Seuil refusé : il doit être compris entre 100 Mo et 1 000 Go.".to_string()
+            });
+        }
+        enregistrer(&self.chemin, &self.reglages);
+        self.memoire.suivi().regler_seuils(&self.reglages.seuils);
+        Ok(())
     }
 
     /// Tout ce que la fenêtre affiche, recalculé à chaque appel (une fois par seconde).
@@ -199,7 +270,7 @@ impl Interne {
             return connue.clone();
         }
         // Le chemin vient du moteur (programmes réellement en route), jamais de la fenêtre.
-        let chemin = self.moteur.chemin(&nom)?;
+        let chemin = self.moteur.chemin(&nom).or_else(|| self.emplacement(&nom))?;
         let image = icones::extraire(&chemin).map(|points| base64::coder(&points));
         if self.icones.len() < 500 {
             self.icones.insert(nom, image.clone());
@@ -228,15 +299,21 @@ pub fn principal(dossier: &Path) {
         let _ = demarrage::regler(true);
     }
     let chemin = dossier.join("reglages.json");
+    let reglages = lire_reglages(&chemin);
+    let memoire = Arc::new(Memoire::default());
+    memoire.suivi().regler_seuils(&reglages.seuils);
+    let suivie = memoire.clone();
+    std::thread::spawn(move || fil_memoire(&suivie));
     let mut interne = Interne {
         moteur: Moteur::nouveau(divert),
-        reglages: lire_reglages(&chemin),
+        reglages,
         chemin,
         erreur: None,
         lance_avec_windows: demarrage::actif(),
         avant: None,
         lignes: Vec::new(),
         icones: HashMap::new(),
+        memoire,
     };
     interne.erreur = interne
         .moteur

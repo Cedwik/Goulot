@@ -1,0 +1,226 @@
+//! Ce que Windows dit de la mémoire : la RAM et le temps de processeur de
+//! chaque processus, la mémoire de la carte graphique qu'il occupe, et les
+//! totaux du PC. Lecture seule : rien n'est modifié, aucun processus n'est
+//! ouvert au-delà du droit de consulter ses compteurs.
+
+use std::collections::HashMap;
+use std::ptr::{null, null_mut};
+
+use goulot_coeur::memoire::{pid_d_instance, Mesure, Totaux};
+use goulot_coeur::reglages;
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Performance::{
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_MORE_DATA,
+};
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_QWORD};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+
+use super::large;
+
+/// Au-delà, la liste des processus est tronquée : un PC en compte quelques centaines.
+const PROCESSUS_MAX: usize = 4000;
+/// Écart entre le 1er janvier 1601 (origine des dates de Windows) et le 1er janvier 1970, en millisecondes.
+const DE_1601_A_1970_MS: u64 = 11_644_473_600_000;
+
+fn duree(t: &FILETIME) -> u64 {
+    ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
+}
+
+pub struct Sonde {
+    /// Windows sait donner la RAM propre à un processus (Windows 11) ; sinon,
+    /// on prend sa RAM totale, pages partagées comprises.
+    ram_propre: bool,
+    vram_totale: Option<u64>,
+    coeurs: u32,
+}
+
+impl Sonde {
+    pub fn nouvelle() -> Sonde {
+        let ram_propre = unsafe {
+            let mut compteurs: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+            let taille = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+            K32GetProcessMemoryInfo(GetCurrentProcess(), (&mut compteurs as *mut PROCESS_MEMORY_COUNTERS_EX2).cast(), taille) != 0
+        };
+        Sonde {
+            ram_propre,
+            vram_totale: vram_totale(),
+            coeurs: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+        }
+    }
+
+    /// La RAM comptée est-elle celle propre à chaque processus ?
+    pub fn ram_propre(&self) -> bool {
+        self.ram_propre
+    }
+
+    /// Un relevé complet : tous les processus consultables, et les totaux du PC.
+    pub fn relever(&self) -> (Vec<Mesure>, Totaux) {
+        let vram = vram_par_processus();
+        let mut mesures = Vec::new();
+        unsafe {
+            let cliche = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if cliche != INVALID_HANDLE_VALUE {
+                let mut entree: PROCESSENTRY32W = std::mem::zeroed();
+                entree.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+                let mut suite = Process32FirstW(cliche, &mut entree);
+                while suite != 0 && mesures.len() < PROCESSUS_MAX {
+                    if let Some(mesure) = self.mesurer(&entree, &vram) {
+                        mesures.push(mesure);
+                    }
+                    suite = Process32NextW(cliche, &mut entree);
+                }
+                CloseHandle(cliche);
+            }
+        }
+        let mut totaux = Totaux { vram_totale: self.vram_totale, coeurs: self.coeurs, ..Totaux::default() };
+        unsafe {
+            let mut etat: MEMORYSTATUSEX = std::mem::zeroed();
+            etat.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut etat) != 0 {
+                totaux.ram_totale = etat.ullTotalPhys;
+                totaux.ram_utilisee = etat.ullTotalPhys.saturating_sub(etat.ullAvailPhys);
+            }
+        }
+        (mesures, totaux)
+    }
+
+    /// Les compteurs d'un processus. `None` : nom refusé, ou processus que Windows ne laisse pas consulter.
+    unsafe fn mesurer(&self, entree: &PROCESSENTRY32W, vram: &HashMap<u32, u64>) -> Option<Mesure> {
+        let pid = entree.th32ProcessID;
+        if pid == 0 {
+            return None;
+        }
+        let longueur = entree.szExeFile.iter().position(|c| *c == 0).unwrap_or(entree.szExeFile.len());
+        let nom = reglages::normaliser(&String::from_utf16_lossy(&entree.szExeFile[..longueur]))?;
+        let processus = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if processus.is_null() {
+            return None;
+        }
+        let mut compteurs: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+        let taille = if self.ram_propre {
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>()
+        } else {
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()
+        };
+        let lu = K32GetProcessMemoryInfo(
+            processus,
+            (&mut compteurs as *mut PROCESS_MEMORY_COUNTERS_EX2).cast(),
+            taille as u32,
+        ) != 0;
+        let vide = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut creation, mut sortie, mut noyau, mut utilisateur) = (vide, vide, vide, vide);
+        let temps = GetProcessTimes(processus, &mut creation, &mut sortie, &mut noyau, &mut utilisateur) != 0;
+        CloseHandle(processus);
+        if !lu {
+            return None;
+        }
+        let ram = if self.ram_propre { compteurs.PrivateWorkingSetSize } else { compteurs.WorkingSetSize };
+        Some(Mesure {
+            pid,
+            parent: entree.th32ParentProcessID,
+            nom,
+            ram: ram as u64,
+            vram: vram.get(&pid).copied().unwrap_or(0),
+            processeur: if temps { duree(&noyau).saturating_add(duree(&utilisateur)) } else { 0 },
+            debut: if temps { (duree(&creation) / 10_000).saturating_sub(DE_1601_A_1970_MS) } else { 0 },
+        })
+    }
+}
+
+/// Mémoire dédiée de la carte graphique occupée par chaque processus, en octets,
+/// d'après le compteur de performances de Windows. Vide s'il n'existe pas
+/// (pas de carte graphique, ou pilote trop ancien).
+fn vram_par_processus() -> HashMap<u32, u64> {
+    let mut resultat = HashMap::new();
+    unsafe {
+        let mut requete: isize = 0;
+        if PdhOpenQueryW(null(), 0, &mut requete) != 0 {
+            return resultat;
+        }
+        let mut compteur: isize = 0;
+        let chemin = large(r"\GPU Process Memory(*)\Dedicated Usage");
+        if PdhAddEnglishCounterW(requete, chemin.as_ptr(), 0, &mut compteur) == 0
+            && PdhCollectQueryData(requete) == 0
+        {
+            lire_compteur(compteur, &mut resultat);
+        }
+        PdhCloseQuery(requete);
+    }
+    resultat
+}
+
+/// Lit toutes les instances du compteur (une par processus et par carte) et les additionne par processus.
+unsafe fn lire_compteur(compteur: isize, resultat: &mut HashMap<u32, u64>) {
+    let (mut taille, mut nombre) = (0u32, 0u32);
+    let code = PdhGetFormattedCounterArrayW(compteur, PDH_FMT_LARGE, &mut taille, &mut nombre, null_mut());
+    if code != PDH_MORE_DATA || taille == 0 || taille > 8 << 20 {
+        return;
+    }
+    // Tableau de u64 : les structures que Windows y écrit sont correctement alignées.
+    let mut tampon = vec![0u64; (taille as usize).div_ceil(8)];
+    let octets = tampon.len() * 8;
+    let elements = tampon.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    if PdhGetFormattedCounterArrayW(compteur, PDH_FMT_LARGE, &mut taille, &mut nombre, elements) != 0 {
+        return;
+    }
+    let debut = tampon.as_ptr() as usize;
+    let fin = debut + octets;
+    // On ne lit jamais au-delà du tampon, quoi qu'annonce Windows.
+    let maxi = octets / std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    for i in 0..(nombre as usize).min(maxi) {
+        let element = &*elements.add(i);
+        let etat = element.FmtValue.CStatus;
+        if etat != PDH_CSTATUS_VALID_DATA && etat != PDH_CSTATUS_NEW_DATA {
+            continue;
+        }
+        // Le nom de l'instance est rangé dans le même tampon, après le tableau.
+        let adresse = element.szName as usize;
+        if adresse < debut || adresse >= fin {
+            continue;
+        }
+        let place = (fin - adresse) / 2;
+        let lettres = std::slice::from_raw_parts(element.szName.cast_const(), place.min(200));
+        let longueur = lettres.iter().position(|c| *c == 0).unwrap_or(lettres.len());
+        let Some(pid) = pid_d_instance(&String::from_utf16_lossy(&lettres[..longueur])) else { continue };
+        let valeur = element.FmtValue.Anonymous.largeValue.max(0) as u64;
+        let total = resultat.entry(pid).or_insert(0);
+        *total = total.saturating_add(valeur);
+    }
+}
+
+/// Mémoire dédiée de la carte graphique, en octets, telle que son pilote l'a
+/// inscrite dans le registre. Avec plusieurs cartes, la plus grande.
+fn vram_totale() -> Option<u64> {
+    let valeur = large("HardwareInformation.qwMemorySize");
+    (0..8)
+        .filter_map(|numero| {
+            let cle = large(&format!(
+                r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{numero:04}"
+            ));
+            let mut octets = 0u64;
+            let mut taille = std::mem::size_of::<u64>() as u32;
+            let code = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    cle.as_ptr(),
+                    valeur.as_ptr(),
+                    RRF_RT_REG_QWORD,
+                    null_mut(),
+                    (&mut octets as *mut u64).cast(),
+                    &mut taille,
+                )
+            };
+            (code == 0 && octets > 0).then_some(octets)
+        })
+        .max()
+}

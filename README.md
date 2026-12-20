@@ -1,7 +1,8 @@
 # Goulot
 
 Montre en direct le débit de chaque programme sous Windows 11 et limite son **téléchargement** :
-un programme précis (Steam, un navigateur, LM Studio…) ou le PC entier.
+un programme précis (Steam, un navigateur, LM Studio…) ou le PC entier. Depuis la version 1.2,
+l'onglet **Mémoire** suit aussi la RAM et la mémoire de la carte graphique (VRAM) de chaque programme.
 
 ## Installation
 
@@ -28,6 +29,26 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 - **Roue dentée** : limite « Tout le PC », lancement avec Windows, unité Mo/s ou Mbit/s.
 - **Fermer la fenêtre** la range près de l'horloge : les limites continuent d'agir.
   Clic sur l'icône pour la rouvrir ; clic droit puis « Quitter Goulot » rend tout le débit.
+
+## L'onglet Mémoire
+
+- **Les cartes** : RAM utilisée, VRAM utilisée, mémoire « sans propriétaire » (ce que Windows utilise
+  et que la somme des programmes n'explique pas : Windows lui-même, les pilotes, la mémoire partagée),
+  et ce qui est à surveiller. Un clic sur une carte filtre la liste ; un second clic la rend entière.
+- **La liste** : RAM et VRAM de chaque programme, sa courbe sur une heure, son seuil d'alerte.
+- **Seuil d'alerte** : bouton « + », puis un curseur de 0,5 à 32 Go. Quand le programme le dépasse,
+  Windows affiche une notification, même fenêtre rangée. Une nouvelle alerte n'est donnée qu'une fois
+  le programme nettement redescendu.
+- **Détail** : un clic sur une ligne ouvre les courbes du programme sur 1 h, 24 h ou 7 jours,
+  l'emplacement de son fichier, son heure de lancement et un repère sur sa plus forte hausse.
+- **« Se cache ? »** : Goulot relève la mémoire en continu, même fenêtre rangée. Si l'activité d'un
+  programme s'effondre (arrêt, processeur divisé par dix, VRAM divisée par deux) dans les secondes qui
+  suivent l'ouverture d'un outil de contrôle (Gestionnaire des tâches, Process Explorer, Goulot
+  lui-même…), c'est noté. À la deuxième fois, le programme est signalé. Ce n'est pas une preuve :
+  un jeu ralentit aussi quand on le quitte des yeux. C'est une raison d'y regarder de plus près.
+- L'historique est gardé tant que Goulot tourne ; il repart de zéro quand Goulot est quitté.
+- `goulot.exe --memoire` ouvre directement cet onglet.
+- En bas à gauche, ce que Goulot consomme lui-même, fenêtre comprise.
 
 ## Bon à savoir
 
@@ -65,11 +86,16 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
     impose. Il n'a pas de fenêtre et s'arrête dès que la fenêtre de Goulot est quittée.
 - Ils se parlent par un canal interne au PC (un « tuyau nommé » de Windows), fermé aux autres
   ordinateurs et aux autres comptes du PC (administrateurs exceptés). Chacun vérifie que l'autre est bien le même `goulot.exe`.
-  La fenêtre ne peut adresser au moteur que sept demandes, toutes vérifiées avant d'être appliquées :
+  La fenêtre ne peut adresser au moteur que onze demandes, toutes vérifiées avant d'être appliquées :
   un défaut dans la fenêtre ne donne donc pas les droits administrateur.
+- Pour l'onglet Mémoire, le moteur lit la liste des processus, leurs compteurs de mémoire et de
+  processeur, et le compteur de Windows pour la carte graphique. Il ne lit le contenu d'aucun
+  programme et n'en modifie aucun. « Ouvrir le dossier » lance l'Explorateur depuis la fenêtre,
+  donc sans droits administrateur, vers un emplacement donné par le moteur.
 - Limite à connaître : un programme malveillant déjà en route sous votre compte pourrait se faire
-  passer pour la fenêtre. Il n'obtiendrait rien de plus que ces sept demandes (poser ou retirer des
-  limites de débit, régler le lancement avec Windows).
+  passer pour la fenêtre. Il n'obtiendrait rien de plus que ces onze demandes (poser ou retirer des
+  limites de débit et des seuils d'alerte, régler le lancement avec Windows, lire les débits et la
+  mémoire des programmes).
 - Dans `C:\Program Files\`, seul un administrateur peut remplacer les fichiers de Goulot et ses
   réglages : c'est pourquoi ce dossier est conseillé. Les données de la fenêtre, elles, sont dans
   votre profil (le composant WebView2 refuse de travailler dans `Program Files`).
@@ -87,10 +113,13 @@ dossier et `%LOCALAPPDATA%\be.albatapp.goulot`. Le pilote se décharge à la fer
   des débits). `cargo test -p goulot-coeur`.
 - `appli/` : la partie Windows (pilote, moteur, canal entre le moteur et la fenêtre, fenêtre Tauri)
   et `appli/ui/`, la page de la fenêtre.
+- `appli/ui/memoire.js` : l'onglet Mémoire ; `coeur/src/memoire.rs` : son suivi (historique, seuils,
+  programmes qui se cachent), testé sans Windows ; `appli/src/win/sonde.rs` : les relevés de Windows.
 - `appli/essais/voir.py` : contrôle de la page dans Chrome avec un faux moteur
   (`python3 appli/essais/voir.py <dossier des captures>`).
 - `pilote/` : les deux fichiers officiels de WinDivert 2.2.2, non modifiés, et leurs empreintes.
 - GitHub fabrique `goulot.exe` à chaque envoi sur `main`, vérifie l'empreinte de WinDivert, bride pour
   de bon un téléchargement (un programme, puis le PC entier), essaie le lancement avec Windows,
   vérifie qu'un Goulot sans droits administrateur commande bien le moteur et qu'un autre programme
-  est éconduit, photographie la vraie fenêtre, puis publie le zip dans « Releases ».
+  est éconduit, mesure la mémoire d'un programme qui en réserve 400 Mo, photographie la notification
+  et la vraie fenêtre (onglets Réseau et Mémoire), puis publie le zip dans « Releases ».

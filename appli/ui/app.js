@@ -10,7 +10,8 @@ let etat = null;
 let onglet = 'tous';
 let filtre = '';
 let survol = false; // la souris est sur la liste : on ne change pas l'ordre des lignes
-let cible = null; // programme dont on règle la limite
+let cible = null; // programme dont on règle la limite, ou le seuil de mémoire
+let reglage = 'limite'; // ce que règle le curseur : 'limite' (débit) ou 'seuil' (mémoire, voir memoire.js)
 const rangees = new Map(); // nom → éléments de sa ligne
 const historique = { recu: [], envoye: [] };
 const POINTS = 40;
@@ -62,10 +63,10 @@ function dessin(chemin) {
   return svg;
 }
 
-function courbe(valeurs, trait, aire) {
+function courbe(valeurs, trait, aire, capacite = POINTS) {
   const maxi = Math.max(1, ...valeurs);
-  const pas = 104 / (POINTS - 1);
-  const depart = POINTS - valeurs.length;
+  const pas = 104 / (capacite - 1);
+  const depart = capacite - valeurs.length;
   const points = valeurs.map((v, i) =>
     ((depart + i) * pas).toFixed(1) + ',' + (50 - (v / maxi) * 46).toFixed(1));
   trait.setAttribute('points', points.join(' '));
@@ -305,6 +306,7 @@ function limiteDe(nom) {
 }
 
 function majCurseur() {
+  if (reglage === 'seuil') { majCurseurSeuil(); return; }
   const mo = Number(element('curseur-barre').value);
   const [gros, detail] = etat && etat.en_mbit
     ? [nombre(mo * 8) + ' Mbit/s', 'soit ' + nombre(mo) + ' Mo/s']
@@ -319,8 +321,12 @@ function ouvrirCurseur(nom) {
   const dialogue = element('curseur');
   if (dialogue.open) return;
   cible = nom;
+  reglage = 'limite';
   const actuelle = limiteDe(nom);
   element('curseur-titre').textContent = nom === PC ? 'Tout le PC' : nom;
+  element('curseur-libelle').textContent = 'Débit maximal de téléchargement';
+  element('curseur-retirer').textContent = 'Sans limite';
+  element('curseur-barre').max = 50;
   element('curseur-barre').value = actuelle ? Math.min(50, Math.max(1, Math.round(actuelle.ko / 1000))) : 10;
   element('curseur-retirer').hidden = !actuelle;
   majCurseur();
@@ -335,6 +341,7 @@ element('curseur').addEventListener('close', () => {
   const choix = element('curseur').returnValue;
   cible = null;
   if (nom === null) return;
+  if (reglage === 'seuil') { fermerCurseurSeuil(nom, choix); return; }
   if (choix === 'appliquer') demander('limiter', { nom, ko: Number(element('curseur-barre').value) * 1000 });
   if (choix === 'retirer') demander('limiter', { nom, ko: null });
 });
@@ -344,10 +351,12 @@ for (const bouton of document.querySelectorAll('[data-fermer]')) {
 
 // ---------- réglages ----------
 
-element('ouvrir-reglages').addEventListener('click', () => {
-  if (etat) dessinerReglages();
-  element('reglages').showModal();
-});
+for (const bouton of document.querySelectorAll('.ouvrir-reglages')) {
+  bouton.addEventListener('click', () => {
+    if (etat) dessinerReglages();
+    element('reglages').showModal();
+  });
+}
 element('pc-limite').addEventListener('click', () => ouvrirCurseur(PC));
 element('pc-service').addEventListener('click', () =>
   basculer(PC, element('pc-service').getAttribute('aria-checked') !== 'true'));
@@ -355,6 +364,29 @@ element('demarrage').addEventListener('click', () =>
   demander('demarrage', { actif: element('demarrage').getAttribute('aria-checked') !== 'true' }));
 for (const bouton of document.querySelectorAll('[data-unite]')) {
   bouton.addEventListener('click', () => demander('unite', { mbit: bouton.dataset.unite === 'mbit' }));
+}
+
+// ---------- les modules : Réseau, Mémoire ----------
+
+let moduleActif = 'reseau';
+const MODULES = {
+  reseau: ['Débits en direct · Gestionnaire de vitesse', 'Double-clic sur une ligne pour régler sa limite.'],
+  memoire: ['Mémoire en direct · RAM et VRAM', ''],
+};
+
+function choisirModule(nom) {
+  moduleActif = nom;
+  for (const bouton of document.querySelectorAll('[data-module]')) {
+    bouton.setAttribute('aria-current', bouton.dataset.module === nom ? 'page' : 'false');
+  }
+  element('vue-reseau').hidden = nom !== 'reseau';
+  element('vue-memoire').hidden = nom !== 'memoire';
+  element('sous-titre').textContent = MODULES[nom][0];
+  element('astuce').textContent = MODULES[nom][1];
+  if (nom === 'memoire') rafraichirMemoire(true);
+}
+for (const bouton of document.querySelectorAll('[data-module]')) {
+  bouton.addEventListener('click', () => choisirModule(bouton.dataset.module));
 }
 
 // ---------- recherche, onglets, fenêtre ----------

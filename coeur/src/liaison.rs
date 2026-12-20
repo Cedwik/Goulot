@@ -29,6 +29,14 @@ pub enum Demande {
     Icone { nom: String },
     /// Comptage des débits : en route fenêtre visible, arrêté fenêtre rangée.
     Surveiller { actif: bool },
+    /// Mémoire de chaque programme ; `courbes` : avec les courbes sur une heure.
+    Memoire { courbes: bool },
+    /// Détail de la mémoire d'un programme.
+    Detail { nom: String },
+    /// Pose (`mo`) ou retire (`None`) le seuil d'alerte de mémoire d'un programme.
+    Seuil { nom: String, mo: Option<u64> },
+    /// Alertes pas encore montrées à l'utilisateur.
+    Alertes,
 }
 
 impl Demande {
@@ -42,6 +50,10 @@ impl Demande {
             Demande::Demarrage { actif } => json!({ "demande": "demarrage", "actif": actif }),
             Demande::Icone { nom } => json!({ "demande": "icone", "nom": nom }),
             Demande::Surveiller { actif } => json!({ "demande": "surveiller", "actif": actif }),
+            Demande::Memoire { courbes } => json!({ "demande": "memoire", "courbes": courbes }),
+            Demande::Detail { nom } => json!({ "demande": "detail", "nom": nom }),
+            Demande::Seuil { nom, mo } => json!({ "demande": "seuil", "nom": nom, "mo": mo }),
+            Demande::Alertes => json!({ "demande": "alertes" }),
         }
         .to_string()
     }
@@ -66,6 +78,13 @@ impl Demande {
             Some("demarrage") => oui_non("actif").map(|actif| Demande::Demarrage { actif }),
             Some("icone") => nom().map(|nom| Demande::Icone { nom }),
             Some("surveiller") => oui_non("actif").map(|actif| Demande::Surveiller { actif }),
+            Some("memoire") => oui_non("courbes").map(|courbes| Demande::Memoire { courbes }),
+            Some("detail") => nom().map(|nom| Demande::Detail { nom }),
+            Some("seuil") => match v.get("mo") {
+                None | Some(Value::Null) => nom().map(|nom| Demande::Seuil { nom, mo: None }),
+                Some(mo) => mo.as_u64().zip(nom()).map(|(mo, nom)| Demande::Seuil { nom, mo: Some(mo) }),
+            },
+            Some("alertes") => Some(Demande::Alertes),
             _ => None,
         };
         demande.ok_or_else(refus)
@@ -120,6 +139,11 @@ mod tests {
             Demande::Demarrage { actif: true },
             Demande::Icone { nom: "chrome.exe".into() },
             Demande::Surveiller { actif: false },
+            Demande::Memoire { courbes: true },
+            Demande::Detail { nom: "wow.exe".into() },
+            Demande::Seuil { nom: "lm studio.exe".into(), mo: Some(12_288) },
+            Demande::Seuil { nom: "lm studio.exe".into(), mo: None },
+            Demande::Alertes,
         ];
         for demande in demandes {
             let ligne = demande.ecrire();
@@ -151,6 +175,10 @@ mod tests {
             r#"{"demande":"activer","nom":"steam.exe","actif":1}"#,
             r#"{"demande":"unite"}"#,
             r#"{"demande":"icone"}"#,
+            r#"{"demande":"memoire"}"#,
+            r#"{"demande":"detail"}"#,
+            r#"{"demande":"seuil","mo":2048}"#,
+            r#"{"demande":"seuil","nom":"a.exe","mo":1.5}"#,
         ] {
             assert!(Demande::lire(ligne).is_err(), "{ligne}");
         }

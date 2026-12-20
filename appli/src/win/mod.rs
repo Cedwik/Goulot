@@ -8,16 +8,19 @@
 //! La fenêtre transmet ses demandes au moteur par un canal local (`tuyau.rs`) ;
 //! le moteur les vérifie toutes avant de les appliquer.
 
+mod annonce;
 mod demarrage;
 mod divert;
 mod icones;
 mod moteur;
 mod ports;
 mod serveur;
+mod sonde;
 mod tuyau;
 
 use std::collections::BTreeMap;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -29,6 +32,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK, SW_HIDE};
@@ -169,6 +173,49 @@ fn icone(lien: State<'_, Lien>, nom: String) -> Option<String> {
     lien.demander(Demande::Icone { nom }).ok()?.as_str().map(str::to_string)
 }
 
+/// Mémoire de chaque programme ; `courbes` : avec les courbes sur une heure.
+#[tauri::command(async)]
+fn memoire(lien: State<'_, Lien>, courbes: bool) -> Result<Value, String> {
+    lien.demander(Demande::Memoire { courbes })
+}
+
+/// Détail de la mémoire d'un programme.
+#[tauri::command(async)]
+fn detail(lien: State<'_, Lien>, nom: String) -> Result<Value, String> {
+    lien.demander(Demande::Detail { nom })
+}
+
+/// Pose (`mo`) ou retire (`null`) le seuil d'alerte de mémoire d'un programme.
+#[tauri::command(async)]
+fn seuil(lien: State<'_, Lien>, nom: String, mo: Option<u64>) -> Result<(), String> {
+    lien.demander(Demande::Seuil { nom, mo }).map(drop)
+}
+
+/// Montre le fichier d'un programme dans l'Explorateur de Windows.
+/// La page ne donne qu'un nom : l'emplacement vient du moteur, et l'Explorateur
+/// est lancé par la fenêtre, donc sans droits administrateur.
+#[tauri::command(async)]
+fn ouvrir(lien: State<'_, Lien>, nom: String) -> Result<(), String> {
+    let refus = || "Emplacement du programme introuvable.".to_string();
+    let detail = lien.demander(Demande::Detail { nom })?;
+    let chemin = detail["chemin"].as_str().ok_or_else(refus)?;
+    if chemin.contains('"') || !Path::new(chemin).is_absolute() || !Path::new(chemin).is_file() {
+        return Err(refus());
+    }
+    // Chemin complet de l'Explorateur : on ne se fie pas à la variable PATH.
+    let mut tampon = [0u16; 300];
+    let n = unsafe { GetWindowsDirectoryW(tampon.as_mut_ptr(), tampon.len() as u32) } as usize;
+    if n == 0 || n >= tampon.len() {
+        return Err(refus());
+    }
+    let explorateur = PathBuf::from(String::from_utf16_lossy(&tampon[..n])).join("explorer.exe");
+    std::process::Command::new(explorateur)
+        .raw_arg(format!("/select,\"{chemin}\""))
+        .spawn()
+        .map(drop)
+        .map_err(|_| refus())
+}
+
 /// Boutons de la barre de titre, que l'interface dessine elle-même.
 #[tauri::command]
 fn fenetre(app: AppHandle, fenetre: WebviewWindow, action: String) {
@@ -208,11 +255,26 @@ fn fenetre_de(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(FENETRE)
 }
 
-fn installer(app: &mut tauri::App, reduit: bool) -> tauri::Result<()> {
+/// Demande régulièrement au moteur ses alertes (seuil de mémoire dépassé,
+/// programme à surveiller) et les montre par une notification de Windows,
+/// que la fenêtre soit ouverte ou rangée.
+fn fil_alertes(app: AppHandle) {
+    loop {
+        std::thread::sleep(Duration::from_secs(5));
+        let Ok(alertes) = app.state::<Lien>().demander(Demande::Alertes) else { continue };
+        for alerte in alertes.as_array().into_iter().flatten().take(5) {
+            if let (Some(titre), Some(texte)) = (alerte["titre"].as_str(), alerte["texte"].as_str()) {
+                annonce::montrer(titre, texte);
+            }
+        }
+    }
+}
+
+fn installer(app: &mut tauri::App, reduit: bool, page: &str) -> tauri::Result<()> {
     // Les fichiers du navigateur intégré vont dans le profil de l'utilisateur
     // (%LOCALAPPDATA%\be.albatapp.goulot), l'emplacement habituel : WebView2
     // refuse de travailler dans un sous-dossier de « Program Files ».
-    let fenetre = WebviewWindowBuilder::new(app, FENETRE, WebviewUrl::App("index.html".into()))
+    let fenetre = WebviewWindowBuilder::new(app, FENETRE, WebviewUrl::App(page.into()))
         .title("Goulot")
         .inner_size(1152.0, 724.0)
         .min_inner_size(900.0, 560.0)
@@ -256,6 +318,9 @@ fn installer(app: &mut tauri::App, reduit: bool) -> tauri::Result<()> {
         icone = icone.icon(image.clone());
     }
     icone.build(app)?;
+
+    let alertes = app.handle().clone();
+    std::thread::spawn(move || fil_alertes(alertes));
 
     if !reduit {
         montrer(app.handle());
@@ -306,6 +371,11 @@ pub fn principal() {
         Some("--essai") => std::process::exit(essai(&dossier, &arguments[2..])),
         Some("--essai-demarrage") => std::process::exit(essai_demarrage(&arguments[2..])),
         Some("--essai-liaison") => std::process::exit(essai_liaison(&arguments[2..])),
+        Some("--essai-memoire") => std::process::exit(essai_memoire(&arguments[2..])),
+        Some("--essai-annonce") => {
+            annonce::montrer("lm studio.exe dépasse son seuil de mémoire", "13,1 Go de RAM utilisés, seuil fixé à 12,0 Go.");
+            return;
+        }
         _ => {}
     }
     if deja_lance() {
@@ -313,6 +383,8 @@ pub fn principal() {
         return;
     }
     let reduit = arguments.iter().any(|a| a == "--reduit");
+    // « --memoire » ouvre directement l'onglet Mémoire.
+    let page = if arguments.iter().any(|a| a == "--memoire") { "index.html#memoire" } else { "index.html" };
     let canal = match joindre(reduit) {
         Ok(canal) => canal,
         Err(message) => {
@@ -323,9 +395,11 @@ pub fn principal() {
 
     let resultat = tauri::Builder::default()
         .manage(Lien(Mutex::new(Some(canal))))
-        .invoke_handler(tauri::generate_handler![etat, limiter, activer, unite, lancement, icone, fenetre])
+        .invoke_handler(tauri::generate_handler![
+            etat, limiter, activer, unite, lancement, icone, memoire, detail, seuil, ouvrir, fenetre
+        ])
         .setup(move |app| {
-            installer(app, reduit)?;
+            installer(app, reduit, page)?;
             Ok(())
         })
         .on_window_event(|fenetre, evenement| {
@@ -440,6 +514,49 @@ fn essai_liaison(arguments: &[String]) -> i32 {
             version.is_ok() && refus.is_err() && pose.is_ok() && retrait.is_ok()
         }
     };
+    lignes.push(format!("résultat : {}", if reussi { "réussi" } else { "ECHEC" }));
+    let _ = std::fs::write(rapport, lignes.join("\r\n"));
+    if reussi { 0 } else { 1 }
+}
+
+/// `goulot.exe --essai-memoire <programme.exe> <rapport.txt>`
+/// Relève la mémoire comme le fait le moteur, deux fois à trois secondes
+/// d'écart, et écrit ce qu'il trouve, dont la RAM du programme donné.
+fn essai_memoire(arguments: &[String]) -> i32 {
+    use goulot_coeur::memoire::Suivi;
+    let [nom, rapport] = arguments else { return 2 };
+    let Some(nom) = reglages::normaliser(nom) else { return 2 };
+    let sonde = sonde::Sonde::nouvelle();
+    let mut suivi = Suivi::default();
+    let (mesures, totaux) = sonde.relever();
+    suivi.relever(0.0, &mesures, totaux);
+    std::thread::sleep(Duration::from_secs(3));
+    let (mesures, totaux) = sonde.relever();
+    suivi.relever(3.0, &mesures, totaux);
+    let liste = suivi.liste(false);
+    let mo = |v: &Value| v.as_u64().unwrap_or(0) >> 20;
+    let mut lignes = vec![
+        format!("Goulot {VERSION} : essai du relevé de mémoire, RAM propre à chaque processus : {}", sonde.ram_propre()),
+        format!("processus consultés : {}", mesures.len()),
+        format!("processeurs logiques : {}", totaux.coeurs),
+        format!("RAM du PC : {} Mo utilisés sur {} Mo", mo(&liste["ram_utilisee"]), mo(&liste["ram_totale"])),
+        format!("RAM non expliquée par les programmes : {} Mo", mo(&liste["ecart"])),
+        format!("VRAM : {} Mo utilisés, total {}", mo(&liste["vram_utilisee"]), liste["vram_totale"]),
+        format!("Goulot lui-même : {} Mo", mo(&liste["propre"]["ram"])),
+    ];
+    for ligne in liste["lignes"].as_array().into_iter().flatten().take(5) {
+        lignes.push(format!("  {} : {} Mo", ligne["nom"], mo(&ligne["ram"])));
+    }
+    let detail = suivi.detail(&nom);
+    let ram = detail.as_ref().map_or(0, |d| mo(&d["ram"]));
+    let debut = detail.as_ref().map_or(0, |d| d["debut"].as_u64().unwrap_or(0));
+    lignes.push(format!("{nom} : {ram} Mo, lancé à {debut} ms depuis 1970"));
+    let reussi = mesures.len() >= 20
+        && mo(&liste["ram_totale"]) >= 1024
+        && mo(&liste["ram_utilisee"]) >= 256
+        && mo(&liste["propre"]["ram"]) >= 1
+        && ram >= 1
+        && debut > 1_600_000_000_000;
     lignes.push(format!("résultat : {}", if reussi { "réussi" } else { "ECHEC" }));
     let _ = std::fs::write(rapport, lignes.join("\r\n"));
     if reussi { 0 } else { 1 }

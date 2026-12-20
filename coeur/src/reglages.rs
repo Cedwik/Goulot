@@ -10,6 +10,9 @@ use serde_json::{json, Value};
 pub const DEBIT_MIN_KO: u64 = 10;
 pub const DEBIT_MAX_KO: u64 = 1_000_000;
 pub const TAILLE_MAX_FICHIER: u64 = 65_536;
+/// Seuils d'alerte de mémoire, en Mo de RAM.
+pub const SEUIL_MIN_MO: u64 = 100;
+pub const SEUIL_MAX_MO: u64 = 1_000_000;
 const LIMITES_MAX: usize = 64;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -27,6 +30,8 @@ pub struct Reglages {
     pub tout_le_pc: Option<Limite>,
     /// afficher en Mbit/s plutôt qu'en Mo/s
     pub en_mbit: bool,
+    /// nom du programme → Mo de RAM au-delà desquels alerter
+    pub seuils: BTreeMap<String, u64>,
 }
 
 /// Met un nom de programme sous sa forme de référence, ou le refuse.
@@ -42,6 +47,10 @@ pub fn normaliser(nom: &str) -> Option<String> {
 
 pub fn debit_valide(ko: u64) -> bool {
     (DEBIT_MIN_KO..=DEBIT_MAX_KO).contains(&ko)
+}
+
+pub fn seuil_valide(mo: u64) -> bool {
+    (SEUIL_MIN_MO..=SEUIL_MAX_MO).contains(&mo)
 }
 
 fn lire_limite(v: &Value) -> Option<Limite> {
@@ -77,6 +86,13 @@ impl Reglages {
         }
         r.tout_le_pc = v.get("tout_le_pc").and_then(lire_limite);
         r.en_mbit = v.get("unite").and_then(Value::as_str) == Some("mbit");
+        if let Some(seuils) = v.get("seuils_mo").and_then(Value::as_object) {
+            for (nom, valeur) in seuils {
+                if let (Some(nom), Some(mo)) = (normaliser(nom), valeur.as_u64()) {
+                    r.poser_seuil(&nom, Some(mo));
+                }
+            }
+        }
         Ok(r)
     }
 
@@ -95,6 +111,7 @@ impl Reglages {
             "limites": limites,
             "tout_le_pc": self.tout_le_pc.as_ref().map(ecrire_limite),
             "unite": if self.en_mbit { "mbit" } else { "mo" },
+            "seuils_mo": self.seuils,
         });
         serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into())
     }
@@ -112,6 +129,25 @@ impl Reglages {
                     return false;
                 }
                 self.limites.insert(nom.to_string(), Limite { ko, en_service: true });
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Pose (`Some`) ou retire (`None`) le seuil d'alerte de mémoire d'un programme.
+    /// Rend `false` si la demande est refusée (seuil hors bornes, trop de seuils).
+    pub fn poser_seuil(&mut self, nom: &str, mo: Option<u64>) -> bool {
+        match mo {
+            None => {
+                self.seuils.remove(nom);
+                true
+            }
+            Some(mo) if seuil_valide(mo) => {
+                if self.seuils.len() >= LIMITES_MAX && !self.seuils.contains_key(nom) {
+                    return false;
+                }
+                self.seuils.insert(nom.to_string(), mo);
                 true
             }
             Some(_) => false,
@@ -146,6 +182,28 @@ mod tests {
         r.tout_le_pc = Some(Limite { ko: 40_000, en_service: false });
         r.en_mbit = true;
         assert_eq!(Reglages::lire(&r.ecrire()).unwrap(), r);
+        assert!(r.poser_seuil("lm studio.exe", Some(12_288)));
+        assert_eq!(Reglages::lire(&r.ecrire()).unwrap(), r);
+    }
+
+    #[test]
+    fn seuils_bornes_et_verifies_a_la_lecture() {
+        let mut r = Reglages::default();
+        assert!(!r.poser_seuil("a.exe", Some(99)));
+        assert!(!r.poser_seuil("a.exe", Some(1_000_001)));
+        assert!(r.poser_seuil("a.exe", Some(100)));
+        assert!(r.poser_seuil("a.exe", None));
+        assert!(r.seuils.is_empty());
+        for i in 0..64 {
+            assert!(r.poser_seuil(&format!("p{i}.exe"), Some(2048)));
+        }
+        assert!(!r.poser_seuil("de-trop.exe", Some(2048)), "64 seuils au plus");
+        assert!(r.poser_seuil("p3.exe", Some(4096)), "un seuil existant se change toujours");
+        let lu = Reglages::lire(
+            r#"{"seuils_mo": {"Chrome.EXE": 6144, "petit.exe": 5, "texte.exe": "6144", "..\\x.exe": 6144}}"#,
+        )
+        .unwrap();
+        assert_eq!(lu.seuils, [("chrome.exe".to_string(), 6144)].into());
     }
 
     #[test]

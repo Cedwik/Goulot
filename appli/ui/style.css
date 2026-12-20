@@ -47,9 +47,16 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round
   border-bottom: 1px solid #243140;
 }
 .logo { width: 40px; height: 40px; flex: none; }
-.titres { flex: 1; }
+.titres { flex: none; }
 .titres h1 { margin: 0; font-size: 20px; font-weight: 600; }
 .titres p { margin: 2px 0 0; font-size: 13px; color: var(--discret); }
+/* Les modules de Goulot : un écran chacun. */
+.modules { display: flex; gap: 4px; margin-left: 24px; padding: 4px; background: var(--surface-2); border: 1px solid #2C3A4B; border-radius: 9px; }
+.modules button { height: 34px; padding: 0 16px; background: none; border: 0; border-radius: 6px; color: var(--moyen); white-space: nowrap; }
+.modules button:hover:not(:disabled) { background: #26364A; }
+.modules button[aria-current="page"] { background: #2D3D51; color: #fff; font-weight: 600; box-shadow: inset 0 -2px 0 var(--bleu); }
+.modules button:disabled { color: #8496AB; cursor: default; }
+.vue { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .boutons-fenetre { align-self: flex-start; display: flex; }
 .boutons-fenetre button { width: 46px; height: 40px; background: none; border: 0; color: #D5DEE8; }
 .boutons-fenetre button:hover { background: #26364A; }
@@ -91,6 +98,17 @@ dialog .icone-seule svg { width: 11px; height: 11px; stroke-width: 1.2; }
 .courbe polygon { fill: currentColor; fill-opacity: 0.14; stroke: none; }
 .courbe polyline { stroke-width: 1.6; vector-effect: non-scaling-stroke; }
 .etiquettes { display: flex; gap: 6px; font-size: 12px; overflow: hidden; }
+/* Cartes de l'onglet Mémoire : un clic filtre la liste. */
+button.carte { text-align: left; font: inherit; color: inherit; }
+button.carte:hover { border-color: #3D5068; }
+button.carte[aria-pressed="true"] { border-color: var(--bleu); }
+button.carte.alerte { border-color: #6B5233; }
+button.carte .carte-lignes, button.carte .etiquettes { width: 100%; }
+button.carte .carte-lignes span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Dans la carte « À surveiller », seul le nom du programme se raccourcit. */
+button.carte .etiquettes span { flex: none; }
+button.carte .etiquettes span.programme { flex: 0 1 auto; min-width: 0; }
+.etiquettes span.alerte { background: #3A2C1B; border-color: #6B5233; color: #FFD9A8; }
 .etiquettes span { padding: 3px 8px; background: #223144; border: 1px solid #33455A; border-radius: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .tableau { flex: 1; min-height: 0; margin: 14px 20px; background: #152130; border: 1px solid var(--filet); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
@@ -103,7 +121,21 @@ dialog .icone-seule svg { width: 11px; height: 11px; stroke-width: 1.2; }
 #lignes .rangee:nth-child(even) { background: #19273A; }
 #lignes .rangee:hover { background: #1F2F44; }
 #lignes .rangee.en-service { background: #1E3046; box-shadow: inset 3px 0 0 var(--bleu); }
-#vide { margin: 28px; text-align: center; color: var(--discret); }
+#vide, #vide-memoire { margin: 28px; text-align: center; color: var(--discret); }
+/* Onglet Mémoire : mêmes lignes, autres colonnes ; un clic sur la ligne ouvre son détail. */
+.memoire .rangee { grid-template-columns: minmax(170px, 1.4fr) minmax(150px, 1fr) minmax(150px, 1fr) 110px minmax(170px, 1fr); }
+#lignes-memoire { flex: 1; min-height: 0; overflow-y: auto; scrollbar-color: #5E7187 transparent; }
+#lignes-memoire .rangee { height: 34px; cursor: pointer; }
+#lignes-memoire .rangee:nth-child(even) { background: #19273A; }
+#lignes-memoire .rangee:hover { background: #1F2F44; }
+#lignes-memoire .rangee.a-surveiller { background: #2B2518; box-shadow: inset 3px 0 0 #F2A65A; }
+.nom button { min-width: 0; padding: 0; background: none; border: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.debit.vram .barre i { background: var(--violet); }
+.trace { width: 100px; height: 20px; display: block; color: var(--bleu); }
+.trace polyline { vector-effect: non-scaling-stroke; }
+.a-surveiller .trace { color: #F2A65A; }
+.pastille.alerte { background: #F2A65A; }
+.pastille.seuil { background: linear-gradient(90deg, #4FC3F7, #B197FF); }
 .nom { display: flex; align-items: center; gap: 10px; }
 .nom span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nom canvas, .vignette { width: 18px; height: 18px; flex: none; border-radius: 4px; }
@@ -148,10 +180,30 @@ dialog::backdrop { background: rgba(6, 10, 16, 0.6); }
 .dialogue-pied button:hover { background: #2D3D51; }
 .dialogue-pied button.principal { background: var(--bleu); border-color: var(--bleu); color: #0E1620; font-weight: 600; }
 .dialogue-pied button.principal:hover { background: #7FD4FA; }
+/* Détail de la mémoire d'un programme. */
+#detail { width: 560px; }
+.detail-chiffres { display: flex; align-items: center; gap: 16px; padding: 16px 20px 8px; }
+.detail-chiffres > div:not(.onglets):not(.espace) { display: flex; flex-direction: column; gap: 2px; }
+.detail-chiffres strong { font-size: 24px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.detail-courbes { margin: 8px 20px 0; padding: 12px 14px 8px; background: #152130; border: 1px solid var(--filet); border-radius: 8px; }
+#detail-svg { display: block; width: 100%; height: 170px; }
+#detail-svg polyline { stroke-width: 2; vector-effect: non-scaling-stroke; }
+#detail-svg .grille { color: var(--filet); stroke-width: 1; vector-effect: non-scaling-stroke; }
+#detail-svg .repere { color: #F2A65A; stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+#detail-vide { margin: 0 0 6px; font-size: 12px; color: var(--discret); }
+#detail-milieu { color: #FFD9A8; }
+.detail-infos { margin: 14px 20px 16px; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 8px 12px; font-size: 13px; user-select: text; }
+.detail-infos dt { color: var(--discret); }
+.detail-infos dd { margin: 0; overflow-wrap: anywhere; }
 .reglages-corps { display: flex; flex-direction: column; gap: 10px; padding: 16px 20px 20px; }
 .reglage { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--filet); border-radius: 8px; }
 .reglage-texte { flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .reglage-texte strong { font-weight: 600; }
 .reglage-texte span { font-size: 12px; color: var(--discret); }
 
+/* Fenêtre étroite : les modules à venir laissent la place aux autres. */
+@media (max-width: 1040px) {
+  .modules .bientot { display: none; }
+  button.carte .carte-lignes { font-size: 15px; }
+}
 @media (prefers-reduced-motion: reduce) { .interrupteur span::after { transition: none; } }

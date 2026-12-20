@@ -15,8 +15,15 @@
   </svg>
   <div class="titres">
     <h1>Goulot</h1>
-    <p>Débits en direct · Gestionnaire de vitesse</p>
+    <p id="sous-titre">Débits en direct · Gestionnaire de vitesse</p>
   </div>
+  <nav class="modules" aria-label="Modules de Goulot">
+    <button type="button" data-module="reseau" aria-current="page">Réseau</button>
+    <button type="button" data-module="memoire" aria-current="false">Mémoire</button>
+    <button type="button" class="bientot" disabled>Gardes · bientôt</button>
+    <button type="button" class="bientot" disabled>Matériel · bientôt</button>
+  </nav>
+  <div class="espace"></div>
   <div class="boutons-fenetre">
     <button type="button" data-fenetre="reduire" aria-label="Réduire"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10"/></svg></button>
     <button type="button" data-fenetre="agrandir" aria-label="Agrandir ou restaurer"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.5"/></svg></button>
@@ -26,6 +33,7 @@
 
 <div id="alerte" role="alert" hidden></div>
 
+<div id="vue-reseau" class="vue">
 <div class="outils">
   <div class="recherche">
     <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l4 4"/></svg>
@@ -38,7 +46,7 @@
     <button type="button" data-onglet="limites" aria-pressed="false">Limités</button>
   </div>
   <div class="espace"></div>
-  <button type="button" id="ouvrir-reglages" class="icone-seule" aria-label="Réglages">
+  <button type="button" id="ouvrir-reglages" class="icone-seule ouvrir-reglages" aria-label="Réglages">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.8"/><circle cx="12" cy="12" r="6.4"/><circle class="dents" cx="12" cy="12" r="8.6"/></svg>
   </button>
 </div>
@@ -82,9 +90,72 @@
   <div id="lignes"></div>
   <p id="vide" hidden>Aucune application à afficher.</p>
 </section>
+</div>
+
+<div id="vue-memoire" class="vue" hidden>
+<div class="outils">
+  <div class="recherche">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l4 4"/></svg>
+    <label for="recherche-memoire" class="cache">Rechercher une application</label>
+    <input id="recherche-memoire" type="search" placeholder="Rechercher une application…" autocomplete="off" spellcheck="false" maxlength="100">
+  </div>
+  <div class="onglets" role="group" aria-label="Applications affichées">
+    <button type="button" data-filtre="tous" aria-pressed="true">Tous</button>
+    <button type="button" data-filtre="gourmands" aria-pressed="false">Gourmands</button>
+    <button type="button" data-filtre="vram" aria-pressed="false">Carte graphique</button>
+    <button type="button" data-filtre="surveiller" aria-pressed="false">À surveiller</button>
+  </div>
+  <div class="espace"></div>
+  <span class="carte-note">Historique : 1 h</span>
+  <button type="button" class="icone-seule ouvrir-reglages" aria-label="Réglages">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.8"/><circle cx="12" cy="12" r="6.4"/><circle class="dents" cx="12" cy="12" r="8.6"/></svg>
+  </button>
+</div>
+
+<section class="cartes" aria-label="Résumé de la mémoire">
+  <button type="button" class="carte" data-carte="gourmands" aria-pressed="false">
+    <span class="carte-texte">
+      <span class="carte-titre">Mémoire (RAM)</span>
+      <span class="carte-valeur vert" id="mem-ram">—</span>
+      <span class="carte-note" id="mem-ram-note"></span>
+    </span>
+    <svg class="courbe vert" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="mem-aire-ram" points=""/><polyline id="mem-trait-ram" points=""/></svg>
+  </button>
+  <button type="button" class="carte" data-carte="vram" aria-pressed="false">
+    <span class="carte-texte">
+      <span class="carte-titre">Carte graphique (VRAM)</span>
+      <span class="carte-valeur violet" id="mem-vram">—</span>
+      <span class="carte-note" id="mem-vram-note"></span>
+    </span>
+    <svg class="courbe violet" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="mem-aire-vram" points=""/><polyline id="mem-trait-vram" points=""/></svg>
+  </button>
+  <button type="button" class="carte colonne" data-carte="tous" aria-pressed="false">
+    <span class="carte-titre">Sans propriétaire</span>
+    <span class="carte-valeur" id="mem-ecart">—</span>
+    <span class="carte-note" id="mem-ecart-note"></span>
+  </button>
+  <button type="button" class="carte colonne" data-carte="surveiller" aria-pressed="false" id="mem-carte-surveiller">
+    <span class="carte-titre">À surveiller</span>
+    <span class="carte-lignes"><span id="mem-surveiller">—</span></span>
+    <span class="etiquettes" id="mem-etiquettes"></span>
+  </button>
+</section>
+
+<section class="tableau memoire" aria-label="Mémoire des applications">
+  <div class="rangee tete">
+    <div>Application</div>
+    <div>RAM</div>
+    <div>VRAM</div>
+    <div>Depuis 1 h</div>
+    <div>Alerte au-delà de</div>
+  </div>
+  <div id="lignes-memoire"></div>
+  <p id="vide-memoire" hidden>Aucune application à afficher.</p>
+</section>
+</div>
 
 <footer>
-  <span>Double-clic sur une ligne pour régler sa limite.</span>
+  <span id="astuce">Double-clic sur une ligne pour régler sa limite.</span>
   <span id="version"></span>
 </footer>
 
@@ -95,7 +166,7 @@
       <button type="button" data-fermer="annuler" class="icone-seule" aria-label="Fermer"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
     </div>
     <div class="curseur-corps">
-      <label for="curseur-barre">Débit maximal de téléchargement</label>
+      <label for="curseur-barre" id="curseur-libelle">Débit maximal de téléchargement</label>
       <output id="curseur-valeur" for="curseur-barre"></output>
       <div class="carte-note" id="curseur-detail"></div>
       <input id="curseur-barre" type="range" min="1" max="50" step="1" value="10">
@@ -137,6 +208,49 @@
   </form>
 </dialog>
 
+<dialog id="detail" aria-labelledby="detail-titre">
+  <form method="dialog">
+    <div class="dialogue-tete">
+      <h2 id="detail-titre"></h2>
+      <button type="button" data-fermer="annuler" class="icone-seule" aria-label="Fermer"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+    </div>
+    <div class="detail-chiffres">
+      <div><span class="carte-note">RAM</span><strong id="detail-ram" class="vert"></strong></div>
+      <div><span class="carte-note">VRAM</span><strong id="detail-vram" class="violet"></strong></div>
+      <div class="espace"></div>
+      <div class="onglets" role="group" aria-label="Durée affichée">
+        <button type="button" data-duree="heure" aria-pressed="true">1 h</button>
+        <button type="button" data-duree="jour" aria-pressed="false">24 h</button>
+        <button type="button" data-duree="semaine" aria-pressed="false">7 jours</button>
+      </div>
+    </div>
+    <div class="detail-courbes">
+      <svg id="detail-svg" viewBox="0 0 500 170" preserveAspectRatio="none" role="img" aria-label="Courbes de la RAM et de la VRAM du programme">
+        <path class="grille" d="M0 14h500M0 64h500M0 114h500M0 164h500"/>
+        <path class="repere" id="detail-repere" d="" hidden/>
+        <polyline class="vert" id="detail-trait-ram" points=""/>
+        <polyline class="violet" id="detail-trait-vram" points=""/>
+      </svg>
+      <p id="detail-vide" hidden>Pas encore d'historique sur cette durée : Goulot le construit tant qu'il tourne.</p>
+      <div class="bornes"><span id="detail-debut"></span><span id="detail-milieu"></span><span id="detail-fin"></span></div>
+    </div>
+    <dl class="detail-infos">
+      <dt>Emplacement</dt><dd id="detail-chemin"></dd>
+      <dt>Lancé</dt><dd id="detail-lance"></dd>
+      <dt>Pic depuis l'ouverture de Goulot</dt><dd id="detail-pic"></dd>
+      <dt>Alerte au-delà de</dt><dd id="detail-alerte"></dd>
+      <dt id="detail-soupcon-titre" hidden>À surveiller</dt><dd id="detail-soupcon" hidden></dd>
+    </dl>
+    <div class="dialogue-pied">
+      <button type="button" id="detail-dossier">Ouvrir le dossier</button>
+      <div class="espace"></div>
+      <button type="button" id="detail-seuil">Changer le seuil</button>
+      <button type="submit" value="fermer" class="principal">Fermer</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="app.js"></script>
+<script src="memoire.js"></script>
 </body>
 </html>
