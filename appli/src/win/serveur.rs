@@ -45,7 +45,7 @@ impl Memoire {
 }
 
 fn fil_memoire(memoire: &Memoire) {
-    let sonde = Sonde::nouvelle();
+    let mut sonde = Sonde::nouvelle();
     let depart = Instant::now();
     loop {
         // Le relevé se fait sans tenir le verrou : les demandes de la fenêtre n'attendent pas.
@@ -68,6 +68,9 @@ struct Interne {
     /// Icônes déjà lues (`None` : ce programme n'en a pas).
     icones: HashMap<String, Option<String>>,
     memoire: Arc<Memoire>,
+    /// la fenêtre principale est montrée ; le comptage des débits tourne
+    fenetre_visible: bool,
+    comptage: bool,
 }
 
 fn lire_reglages(chemin: &Path) -> Reglages {
@@ -116,19 +119,51 @@ impl Interne {
                 resultat?;
             }
             Demande::Icone { nom } => return Ok(self.icone(&nom).map_or(Value::Null, Value::String)),
-            Demande::Surveiller { actif: true } => {
-                if let Err(message) = self.moteur.surveiller(true) {
-                    self.erreur = Some(message);
+            Demande::Surveiller { actif } => {
+                self.fenetre_visible = actif;
+                self.memoire.visible.store(actif, Ordering::Relaxed);
+                if actif {
+                    // Ouvrir Goulot, c'est ouvrir un outil de contrôle : un programme qui se cache réagit.
+                    self.memoire.suivi().fenetre_ouverte();
                 }
-                self.memoire.visible.store(true, Ordering::Relaxed);
-                // Ouvrir Goulot, c'est ouvrir un outil de contrôle : un programme qui se cache réagit.
-                self.memoire.suivi().fenetre_ouverte();
+                self.regler_comptage();
             }
-            Demande::Surveiller { actif: false } => {
-                let _ = self.moteur.surveiller(false);
-                self.avant = None;
-                self.lignes.clear();
-                self.memoire.visible.store(false, Ordering::Relaxed);
+            Demande::PremierPlan { actif } => {
+                self.reglages.premier_plan = actif;
+                enregistrer(&self.chemin, &self.reglages);
+            }
+            Demande::Epingler { nom, valeur, actif } => {
+                let nom = reglages::normaliser_cible(&nom).ok_or("Nom de programme refusé.")?;
+                if !self.reglages.epingler(&nom, &valeur, actif) {
+                    return Err(if goulot_coeur::memoire::VALEURS.contains(&valeur.as_str()) {
+                        "Le bandeau est plein : retirez-en une valeur avant d'en ajouter.".to_string()
+                    } else {
+                        "Valeur inconnue.".to_string()
+                    });
+                }
+                enregistrer(&self.chemin, &self.reglages);
+                self.regler_comptage();
+            }
+            Demande::Bandeau => return Ok(self.bandeau()),
+            Demande::BandeauVisible { actif } => {
+                self.reglages.bandeau_visible = actif;
+                enregistrer(&self.chemin, &self.reglages);
+                self.regler_comptage();
+            }
+            Demande::BandeauPlace { x, y } => {
+                if x.abs() > 100_000 || y.abs() > 100_000 {
+                    return Err("Place du bandeau refusée.".to_string());
+                }
+                self.reglages.bandeau_place = Some((x, y));
+                enregistrer(&self.chemin, &self.reglages);
+            }
+            Demande::Puissance { watts } => {
+                if !reglages::puissance_valide(watts) {
+                    return Err("Puissance refusée : elle doit être comprise entre 10 et 500 W.".to_string());
+                }
+                self.reglages.processeur_watts = watts;
+                enregistrer(&self.chemin, &self.reglages);
+                self.memoire.suivi().regler_puissance(watts);
             }
             Demande::Memoire { courbes } => return Ok(self.memoire.suivi().liste(courbes)),
             Demande::Detail { nom } => return self.detail(&nom),
@@ -139,6 +174,54 @@ impl Interne {
             }
         }
         Ok(Value::Null)
+    }
+
+    /// Le comptage des débits tourne quand quelqu'un les regarde : la fenêtre
+    /// principale, ou le bandeau s'il montre un débit. Sinon il est arrêté.
+    fn regler_comptage(&mut self) {
+        let bandeau = self.reglages.bandeau_visible
+            && self.reglages.bandeau.iter().any(|(_, valeur)| valeur == "recu" || valeur == "envoye");
+        let voulu = self.fenetre_visible || bandeau;
+        if voulu == self.comptage {
+            return;
+        }
+        self.comptage = voulu;
+        if voulu {
+            if let Err(message) = self.moteur.surveiller(true) {
+                self.erreur = Some(message);
+            }
+        } else {
+            let _ = self.moteur.surveiller(false);
+            self.avant = None;
+            self.lignes.clear();
+        }
+    }
+
+    /// Ce que le bandeau montre : chaque valeur choisie, avec son nombre du moment.
+    fn bandeau(&mut self) -> Value {
+        if self.comptage {
+            self.calculer_debits();
+        }
+        let suivi = self.memoire.suivi();
+        let valeurs: Vec<Value> = self
+            .reglages
+            .bandeau
+            .iter()
+            .map(|(nom, valeur)| {
+                json!({
+                    "nom": nom,
+                    "valeur": valeur,
+                    "nombre": suivi.valeur(nom, valeur),
+                    "total": if nom == PC { suivi.total(valeur) } else { None },
+                })
+            })
+            .collect();
+        json!({
+            "visible": self.reglages.bandeau_visible,
+            "place": self.reglages.bandeau_place,
+            "en_mbit": self.reglages.en_mbit,
+            "valeurs": valeurs,
+        })
     }
 
     /// Emplacement du fichier d'un programme en route, d'après l'un de ses processus.
@@ -153,6 +236,10 @@ impl Interne {
         let nom = reglages::normaliser(nom).ok_or("Nom de programme refusé.")?;
         let mut detail = self.memoire.suivi().detail(&nom).ok_or("Ce programme n'est plus suivi.")?;
         detail["chemin"] = self.emplacement(&nom).map_or(Value::Null, Value::String);
+        detail["limite"] = match self.reglages.limites.get(&nom) {
+            Some(limite) => json!({ "ko": limite.ko, "en_service": limite.en_service }),
+            None => Value::Null,
+        };
         Ok(detail)
     }
 
@@ -171,12 +258,16 @@ impl Interne {
         Ok(())
     }
 
-    /// Tout ce que la fenêtre affiche, recalculé à chaque appel (une fois par seconde).
-    fn etat(&mut self) -> Value {
+    fn limites(&self) -> BTreeMap<String, (u64, bool)> {
+        self.reglages.limites.iter().map(|(nom, l)| (nom.clone(), (l.ko, l.en_service))).collect()
+    }
+
+    /// Recalcule le débit de chaque programme, au plus deux fois par seconde, et le
+    /// donne au suivi pour son historique et pour le bandeau.
+    fn calculer_debits(&mut self) {
         let i = self;
         let maintenant = Instant::now();
-        let limites: BTreeMap<String, (u64, bool)> =
-            i.reglages.limites.iter().map(|(nom, l)| (nom.clone(), (l.ko, l.en_service))).collect();
+        let limites = i.limites();
         let ecoule = i.avant.as_ref().map(|(_, instant)| maintenant.duration_since(*instant));
         // Deux appels rapprochés (après un clic) : les débits du dernier calcul restent valables.
         if ecoule.is_none_or(|duree| duree >= Duration::from_millis(500)) {
@@ -199,7 +290,16 @@ impl Interne {
                 None => debits::lignes(&cumuls, &cumuls, 1.0, &connectees, &limites, &mesures),
             };
             i.avant = Some((cumuls, maintenant));
+            i.memoire.suivi().debits(i.lignes.iter().map(|l| (l.nom.clone(), l.recu, l.envoye)));
         }
+    }
+
+    /// Tout ce que la fenêtre affiche, recalculé à chaque appel (une fois par seconde).
+    fn etat(&mut self) -> Value {
+        self.calculer_debits();
+        let i = self;
+        let limites = i.limites();
+        let bandeau: Vec<Value> = i.reglages.bandeau.iter().map(|(nom, valeur)| json!([nom, valeur])).collect();
         let lignes: Vec<Value> = i
             .lignes
             .iter()
@@ -222,6 +322,10 @@ impl Interne {
             "erreur": i.erreur,
             "en_mbit": i.reglages.en_mbit,
             "demarrage": i.lance_avec_windows,
+            "premier_plan": i.reglages.premier_plan,
+            "bandeau": bandeau,
+            "bandeau_visible": i.reglages.bandeau_visible,
+            "processeur_watts": i.reglages.processeur_watts,
             "pc": i.reglages.tout_le_pc.map(|l| json!({ "ko": l.ko, "en_service": l.en_service })),
             "lignes": lignes,
         })
@@ -302,6 +406,7 @@ pub fn principal(dossier: &Path) {
     let reglages = lire_reglages(&chemin);
     let memoire = Arc::new(Memoire::default());
     memoire.suivi().regler_seuils(&reglages.seuils);
+    memoire.suivi().regler_puissance(reglages.processeur_watts);
     let suivie = memoire.clone();
     std::thread::spawn(move || fil_memoire(&suivie));
     let mut interne = Interne {
@@ -314,7 +419,11 @@ pub fn principal(dossier: &Path) {
         lignes: Vec::new(),
         icones: HashMap::new(),
         memoire,
+        fenetre_visible: false,
+        comptage: false,
     };
+    // Le bandeau peut demander le comptage des débits avant même que la fenêtre s'ouvre.
+    interne.regler_comptage();
     interne.erreur = interne
         .moteur
         .appliquer(&interne.reglages.en_service(), interne.reglages.pc_en_service())

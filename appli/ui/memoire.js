@@ -72,7 +72,7 @@ function creerRangeeMemoire(nom) {
     const barre = creer('span', 'barre');
     const plein = creer('i');
     barre.append(plein);
-    boite.append(chiffre, barre);
+    boite.append(chiffre, barre, boutonBandeau(nom, classe));
     return { boite, chiffre, barre, plein };
   };
   const ram = colonne('ram');
@@ -250,7 +250,6 @@ async function rafraichirMemoire(toutDeSuite) {
   if (moduleActif !== 'memoire') return;
   dessinerCartesMemoire();
   dessinerListeMemoire();
-  if (detailNom !== null) rafraichirDetail();
 }
 
 // ---------- le seuil d'alerte (avec le curseur d'app.js) ----------
@@ -280,7 +279,7 @@ function ouvrirSeuil(nom) {
   element('curseur-libelle').textContent = 'Alerte au-delà de';
   element('curseur-retirer').textContent = 'Sans alerte';
   element('curseur-retirer').hidden = seuil === null;
-  element('curseur-barre').max = 64;
+  bornerCurseur(1, 64, 1);
   // Sans seuil encore : la moitié en plus de ce que le programme utilise en ce moment.
   const depart = seuil !== null ? seuil / 512 : (ram * 1.5) / (GO / 2);
   element('curseur-barre').value = Math.min(64, Math.max(1, Math.ceil(depart)));
@@ -298,41 +297,106 @@ async function fermerCurseurSeuil(nom, choix) {
   } catch (e) {
     alerter(String(e));
   }
-  await rafraichirMemoire(false);
+  if (moduleActif === 'memoire') await rafraichirMemoire(false);
+  if (detailNom !== null) rafraichirDetail();
 }
 
-// ---------- le détail d'un programme ----------
+// ---------- la fiche complète d'un programme ----------
+
+/** Les courbes de la fiche : rangs des séries dans un point d'historique, et texte de l'échelle. */
+const COURBES = {
+  memoire: [[0, 1], (maxi) => taille(maxi * MO)],
+  debit: [[4, 5], (maxi) => debit(maxi * 1000)],
+  processeur: [[2], (maxi) => nombre(maxi / 10) + ' %'],
+  watts: [[3], (maxi) => nombre(maxi / 10) + ' W'],
+};
+let detailCourbe = 'memoire';
+const tuiles = new Map(); // valeur → éléments de sa tuile
+
+/** Vitesse de lecture et d'écriture sur le disque, en octets par seconde. */
+function vitesse(octets) {
+  if (!(octets > 0)) return '—';
+  if (octets < 1e6) return Math.max(1, Math.round(octets / 1000)) + ' Ko/s';
+  return nombre(octets / 1e6) + ' Mo/s';
+}
+
+const watts = (w) => (w >= 10 ? Math.round(w) : nombre(w)) + ' W';
+
+function creerTuiles(nom) {
+  tuiles.clear();
+  const boite = element('detail-tuiles');
+  boite.replaceChildren();
+  for (const [valeur, titre, couleur] of [
+    ['recu', 'Téléchargement', 'vert'], ['envoye', 'Envoi', 'violet'], ['ram', 'RAM', 'vert'], ['vram', 'VRAM', 'violet'],
+    ['processeur', 'Processeur', ''], ['gpu', 'Carte graphique', ''], ['disque', 'Disque', ''], ['watts', 'Consommation', 'orange'],
+  ]) {
+    const tuile = creer('div', 'tuile');
+    const tete = creer('div', 'tuile-tete');
+    tete.append(creer('span', '', titre), boutonBandeau(nom, valeur));
+    const chiffre = creer('strong', couleur);
+    const note = creer('span', 'carte-note');
+    tuile.append(tete, chiffre, note);
+    boite.append(tuile);
+    tuiles.set(valeur, { chiffre, note });
+    marquerEpingle(tete.lastChild);
+  }
+}
 
 function dessinerDetail() {
   const d = detail;
-  element('detail-titre').textContent = d.nom;
   const ferme = d.processus === 0;
-  element('detail-ram').textContent = ferme ? 'fermé' : taille(d.ram);
-  element('detail-vram').textContent = d.vram > 0 ? taille(d.vram) : '—';
+  element('detail-titre').textContent = d.nom;
+  element('detail-sous-titre').textContent = ferme
+    ? 'fermé'
+    : pluriel(d.processus, 'processus', 'processus') + ' · lancé ' + lancement(d.debut);
+  const poser = (valeur, chiffre, note) => {
+    tuiles.get(valeur).chiffre.textContent = chiffre;
+    tuiles.get(valeur).note.textContent = note;
+  };
+  const total = d.watts_gpu + d.watts_processeur;
+  poser('recu', debit(d.recu), d.limite ? 'limité à ' + limite(d.limite.ko) + (d.limite.en_service ? '' : ' (pause)') : 'sans limite');
+  poser('envoye', debit(d.envoye), '');
+  poser('ram', ferme ? '—' : taille(d.ram), 'pic ' + taille(d.pic_ram));
+  poser('vram', d.vram > 0 ? taille(d.vram) : '—', d.pic_vram > 0 ? 'pic ' + taille(d.pic_vram) : '');
+  poser('processeur', nombre(d.processeur) + ' %', '');
+  poser('gpu', d.capteur_gpu || d.gpu > 0 ? nombre(d.gpu) + ' %' : '—', '');
+  poser('disque', vitesse(d.disque), 'lecture et écriture');
+  poser('watts', '≈ ' + watts(total), 'estimation');
+  element('detail-watts').textContent = d.capteur_gpu && d.watts_gpu < 0.05
+    ? watts(d.watts_processeur) + ' estimés pour le processeur. Ce programme ne fait pas travailler la carte graphique.'
+    : d.capteur_gpu
+    ? 'dont ' + watts(d.watts_gpu) + ' pour la carte graphique (puissance mesurée, répartie selon l\'usage) et '
+      + watts(d.watts_processeur) + ' estimés pour le processeur.'
+    : watts(d.watts_processeur) + ' estimés pour le processeur. Le capteur de la carte graphique est illisible sur ce PC : sa part n\'est pas comptée.';
+
   element('detail-chemin').textContent = d.chemin || '—';
   element('detail-dossier').disabled = !d.chemin;
-  element('detail-lance').textContent = ferme ? '—' : lancement(d.debut);
-  element('detail-pic').textContent = 'RAM ' + taille(d.pic_ram) + (d.pic_vram > 0 ? ' · VRAM ' + taille(d.pic_vram) : '');
+  element('detail-limite').textContent = d.limite
+    ? limite(d.limite.ko) + (d.limite.en_service ? '' : ' (en pause)') : 'aucune';
   element('detail-alerte').textContent = d.seuil === null ? 'aucun seuil' : taille(d.seuil * MO) + ' de RAM';
   element('detail-seuil').textContent = d.seuil === null ? 'Poser un seuil' : 'Changer le seuil';
-  const soupcon = d.coincidences > 0;
-  element('detail-soupcon-titre').hidden = !soupcon;
-  element('detail-soupcon').hidden = !soupcon;
-  element('detail-soupcon').textContent = soupcon
+  element('detail-energie').textContent = (d.energie >= 1000 ? nombre(d.energie / 1000) + ' kWh' : Math.round(d.energie) + ' Wh')
+    + ' depuis que Goulot le suit';
+  element('detail-soupcon').textContent = d.coincidences > 0
     ? pluriel(d.coincidences, 'fois', 'fois') + ' : ' + (d.raison || '') + '. Une coïncidence peut être un hasard ; à partir de deux, le programme est signalé.'
-    : '';
+    : 'rien à signaler';
   for (const b of document.querySelectorAll('[data-duree]')) {
     b.setAttribute('aria-pressed', String(b.dataset.duree === detailDuree));
   }
+  for (const b of document.querySelectorAll('[data-courbe]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.courbe === detailCourbe));
+  }
 
   const [capacite, minutes] = DUREES[detailDuree];
+  const [rangs, echelle] = COURBES[detailCourbe];
   const points = d[detailDuree] || [];
-  const maxi = Math.max(1, ...points.map((p) => Math.max(p[0], p[1])));
+  const lu = (p, rang) => Number(p[rang]) || 0;
+  const maxi = Math.max(1, ...points.map((p) => Math.max(...rangs.map((rang) => lu(p, rang)))));
   const x = (i) => ((capacite - points.length + i) * 500) / (capacite - 1);
-  const trace = (rang) => (points.length < 2 ? '' : points.map((p, i) =>
-    x(i).toFixed(1) + ',' + (164 - (p[rang] / maxi) * 150).toFixed(1)).join(' '));
-  element('detail-trait-ram').setAttribute('points', trace(0));
-  element('detail-trait-vram').setAttribute('points', trace(1));
+  const trace = (rang) => (rang === undefined || points.length < 2 ? '' : points.map((p, i) =>
+    x(i).toFixed(1) + ',' + (146 - (lu(p, rang) / maxi) * 134).toFixed(1)).join(' '));
+  element('detail-trait-ram').setAttribute('points', trace(rangs[0]));
+  element('detail-trait-vram').setAttribute('points', trace(rangs[1]));
   element('detail-vide').hidden = points.length >= 2;
 
   // Le moment de chaque point : le dernier vient de se terminer.
@@ -340,20 +404,21 @@ function dessinerDetail() {
   const libelle = (date) => (minutes >= 120
     ? String(date.getDate()).padStart(2, '0') + '/' + String(date.getMonth() + 1).padStart(2, '0') + ' ' : '') + heure(date);
   element('detail-debut').textContent = points.length >= 2 ? libelle(moment(0)) : '';
-  element('detail-fin').textContent = points.length >= 2 ? 'maintenant · échelle de 0 à ' + taille(maxi * MO) : '';
+  element('detail-fin').textContent = points.length >= 2 ? 'maintenant · échelle de 0 à ' + echelle(maxi) : '';
 
-  // Repère : la plus forte hausse d'un point au suivant, si elle atteint 1 Go.
+  // Repère, sur la courbe de mémoire : la plus forte hausse d'un point au suivant, si elle atteint 1 Go.
   let hausse = 0;
   let rang = -1;
-  for (let i = 1; i < points.length; i++) {
-    const saut = Math.max(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  for (let i = 1; detailCourbe === 'memoire' && i < points.length; i++) {
+    const saut = Math.max(lu(points[i], 0) - lu(points[i - 1], 0), lu(points[i], 1) - lu(points[i - 1], 1));
     if (saut > hausse) { hausse = saut; rang = i; }
   }
   const repere = element('detail-repere');
   const marque = hausse >= 1024;
-  if (marque) repere.setAttribute('d', 'M' + x(rang).toFixed(1) + ' 8v156');
+  if (marque) repere.setAttribute('d', 'M' + x(rang).toFixed(1) + ' 6v142');
   if (marque) repere.removeAttribute('hidden'); else repere.setAttribute('hidden', '');
-  element('detail-milieu').textContent = marque ? libelle(moment(rang)) + ' · forte hausse' : '';
+  element('detail-milieu').textContent = marque ? libelle(moment(rang)) + ' · forte hausse'
+    : detailCourbe === 'debit' && points.length >= 2 ? 'vert : reçu · violet : envoyé' : '';
 }
 
 async function rafraichirDetail() {
@@ -378,6 +443,8 @@ async function ouvrirDetail(nom) {
     return;
   }
   detailDuree = 'heure';
+  detailCourbe = 'memoire';
+  creerTuiles(nom);
   dessinerDetail();
   dialogue.showModal();
 }
@@ -397,6 +464,15 @@ element('detail-dossier').addEventListener('click', async () => {
   }
 });
 element('detail-seuil').addEventListener('click', () => { if (detailNom !== null) ouvrirSeuil(detailNom); });
+element('detail-debit').addEventListener('click', () => { if (detailNom !== null) ouvrirCurseur(detailNom); });
+for (const bouton of document.querySelectorAll('[data-courbe]')) {
+  bouton.addEventListener('click', () => {
+    detailCourbe = bouton.dataset.courbe;
+    if (detail) dessinerDetail();
+  });
+}
+// La fiche ouverte se met à jour toutes les deux secondes, quel que soit l'onglet.
+setInterval(() => { if (!document.hidden && detailNom !== null) rafraichirDetail(); }, 2000);
 
 // ---------- recherche, filtres, cartes ----------
 

@@ -182,7 +182,8 @@ jobs:
       - name: La vraie fenêtre, pendant un téléchargement limité à 2 Mo/s (capture d'écran)
         run: |
           # Réglages d'essai : curl.exe limité à 2 Mo/s, pour voir la limite agir dans la fenêtre.
-          '{"limites": {"curl.exe": {"ko_s": 2000, "en_service": true}}}' |
+          # Le bandeau montre trois valeurs, et l'épingle garde la fenêtre au premier plan.
+          '{"limites": {"curl.exe": {"ko_s": 2000, "en_service": true}}, "premier_plan": true, "bandeau": [["*", "ram"], ["curl.exe", "recu"], ["*", "watts"]]}' |
             Out-File -Encoding ascii paquet\Goulot\reglages.json
           $goulot = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru
           Start-Sleep -Seconds 8
@@ -200,6 +201,37 @@ jobs:
           $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
           $image.Save("$PWD\apercu-principale.png")
           "capture de $($ecran.Width) x $($ecran.Height)"
+          # Le bandeau est une seconde fenêtre de goulot.exe : elle doit exister et être visible.
+          Add-Type @"
+          using System; using System.Text; using System.Runtime.InteropServices;
+          public static class Fenetres {
+            public delegate bool Rappel(IntPtr h, IntPtr p);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(Rappel r, IntPtr p);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder t, int n);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Cadre c);
+            [StructLayout(LayoutKind.Sequential)] public struct Cadre { public int Gauche, Haut, Droite, Bas; }
+            public static string Etat(string titre) {
+              string trouve = "absente";
+              EnumWindows((h, p) => {
+                var t = new StringBuilder(200); GetWindowText(h, t, 200);
+                if (t.ToString() != titre) return true;
+                Cadre c; GetWindowRect(h, out c);
+                trouve = (IsWindowVisible(h) ? "visible" : "masquee") + " devant=" + ((GetWindowLong(h, -20) & 8) != 0)
+                  + " " + (c.Droite - c.Gauche) + "x" + (c.Bas - c.Haut) + " en " + c.Gauche + "," + c.Haut;
+                return false;
+              }, IntPtr.Zero);
+              return trouve;
+            }
+          }
+          "@
+          $bandeau = [Fenetres]::Etat("Goulot, bandeau")
+          $principale = [Fenetres]::Etat("Goulot")
+          "bandeau : $bandeau"
+          "fenêtre principale : $principale"
+          if ($bandeau -notlike "visible devant=True*") { throw "le bandeau n'est pas affiché au premier plan" }
+          if ($principale -notlike "visible devant=True*") { throw "l'épingle n'a pas gardé la fenêtre au premier plan" }
           $profil = Test-Path "$env:LOCALAPPDATA\be.albatapp.goulot\EBWebView"
           "données de la fenêtre dans le profil : $profil ; à côté de goulot.exe : $(Test-Path paquet\Goulot\donnees)"
           if (-not $profil) { throw "la fenêtre n'a pas rangé ses données dans le profil" }

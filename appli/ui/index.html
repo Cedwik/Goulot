@@ -25,6 +25,7 @@
   </nav>
   <div class="espace"></div>
   <div class="boutons-fenetre">
+    <button type="button" id="premier-plan" aria-pressed="false" aria-label="Garder Goulot au premier plan" title="Garder Goulot au premier plan"><svg class="epingle" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2l4.5 4.5-2 .8-2.2 3.7-4.8-4.8 3.7-2.2zM6.2 9.8L2.5 13.5"/></svg></button>
     <button type="button" data-fenetre="reduire" aria-label="Réduire"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10"/></svg></button>
     <button type="button" data-fenetre="agrandir" aria-label="Agrandir ou restaurer"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.5"/></svg></button>
     <button type="button" data-fenetre="masquer" class="fermer" aria-label="Fermer (Goulot reste près de l'horloge)"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
@@ -58,6 +59,7 @@
       <div class="carte-valeur vert" id="total-recu">—</div>
       <div class="carte-note">Total</div>
     </div>
+    <button type="button" class="vers-bandeau" data-cible="*" data-valeur="recu" aria-pressed="false" aria-label="Mettre le téléchargement du PC dans le bandeau"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v6M5 5h6M2.5 11h11v3h-11z"/></svg></button>
     <svg class="courbe vert" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="aire-recu" points=""/><polyline id="trait-recu" points=""/></svg>
   </div>
   <div class="carte">
@@ -66,6 +68,7 @@
       <div class="carte-valeur violet" id="total-envoye">—</div>
       <div class="carte-note">Total</div>
     </div>
+    <button type="button" class="vers-bandeau" data-cible="*" data-valeur="envoye" aria-pressed="false" aria-label="Mettre l'envoi du PC dans le bandeau"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v6M5 5h6M2.5 11h11v3h-11z"/></svg></button>
     <svg class="courbe violet" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="aire-envoye" points=""/><polyline id="trait-envoye" points=""/></svg>
   </div>
   <div class="carte colonne">
@@ -113,6 +116,8 @@
 </div>
 
 <section class="cartes" aria-label="Résumé de la mémoire">
+  <div class="carte-zone">
+  <button type="button" class="vers-bandeau" data-cible="*" data-valeur="ram" aria-pressed="false" aria-label="Mettre la RAM du PC dans le bandeau"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v6M5 5h6M2.5 11h11v3h-11z"/></svg></button>
   <button type="button" class="carte" data-carte="gourmands" aria-pressed="false">
     <span class="carte-texte">
       <span class="carte-titre">Mémoire (RAM)</span>
@@ -121,6 +126,9 @@
     </span>
     <svg class="courbe vert" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="mem-aire-ram" points=""/><polyline id="mem-trait-ram" points=""/></svg>
   </button>
+  </div>
+  <div class="carte-zone">
+  <button type="button" class="vers-bandeau" data-cible="*" data-valeur="vram" aria-pressed="false" aria-label="Mettre la VRAM du PC dans le bandeau"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v6M5 5h6M2.5 11h11v3h-11z"/></svg></button>
   <button type="button" class="carte" data-carte="vram" aria-pressed="false">
     <span class="carte-texte">
       <span class="carte-titre">Carte graphique (VRAM)</span>
@@ -129,6 +137,7 @@
     </span>
     <svg class="courbe violet" viewBox="0 0 104 52" preserveAspectRatio="none" aria-hidden="true"><polygon id="mem-aire-vram" points=""/><polyline id="mem-trait-vram" points=""/></svg>
   </button>
+  </div>
   <button type="button" class="carte colonne" data-carte="tous" aria-pressed="false">
     <span class="carte-titre">Sans propriétaire</span>
     <span class="carte-valeur" id="mem-ecart">—</span>
@@ -155,7 +164,7 @@
 </div>
 
 <footer>
-  <span id="astuce">Double-clic sur une ligne pour régler sa limite.</span>
+  <span id="astuce">Clic sur un nom : sa fiche · double-clic sur une ligne : sa limite.</span>
   <span id="version"></span>
 </footer>
 
@@ -198,6 +207,15 @@
         <button type="button" id="demarrage" class="interrupteur" role="switch" aria-checked="false" aria-label="Lancer Goulot avec Windows"><span></span></button>
       </div>
       <div class="reglage">
+        <div class="reglage-texte"><strong>Bandeau toujours visible</strong><span>Les valeurs choisies, au-dessus de la barre des tâches</span></div>
+        <button type="button" id="bandeau-replacer" class="pastille vide">Remettre à sa place</button>
+        <button type="button" id="bandeau-visible" class="interrupteur" role="switch" aria-checked="false" aria-label="Afficher le bandeau"><span></span></button>
+      </div>
+      <div class="reglage">
+        <div class="reglage-texte"><strong>Puissance du processeur</strong><span>À pleine charge, pour estimer les watts de chaque programme</span></div>
+        <button type="button" id="puissance" class="pastille vide"></button>
+      </div>
+      <div class="reglage">
         <div class="reglage-texte"><strong>Unité des débits</strong><span>1 Mo/s = 8 Mbit/s</span></div>
         <div class="onglets" role="group" aria-label="Unité des débits">
           <button type="button" data-unite="mo" aria-pressed="true">Mo/s</button>
@@ -212,11 +230,18 @@
   <form method="dialog">
     <div class="dialogue-tete">
       <h2 id="detail-titre"></h2>
+      <span class="carte-note" id="detail-sous-titre"></span>
       <button type="button" data-fermer="annuler" class="icone-seule" aria-label="Fermer"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
     </div>
-    <div class="detail-chiffres">
-      <div><span class="carte-note">RAM</span><strong id="detail-ram" class="vert"></strong></div>
-      <div><span class="carte-note">VRAM</span><strong id="detail-vram" class="violet"></strong></div>
+    <div class="tuiles" id="detail-tuiles"></div>
+    <p class="detail-watts" id="detail-watts"></p>
+    <div class="detail-choix">
+      <div class="onglets" role="group" aria-label="Courbe affichée">
+        <button type="button" data-courbe="memoire" aria-pressed="true">Mémoire</button>
+        <button type="button" data-courbe="debit" aria-pressed="false">Débit</button>
+        <button type="button" data-courbe="processeur" aria-pressed="false">Processeur</button>
+        <button type="button" data-courbe="watts" aria-pressed="false">Watts</button>
+      </div>
       <div class="espace"></div>
       <div class="onglets" role="group" aria-label="Durée affichée">
         <button type="button" data-duree="heure" aria-pressed="true">1 h</button>
@@ -225,8 +250,8 @@
       </div>
     </div>
     <div class="detail-courbes">
-      <svg id="detail-svg" viewBox="0 0 500 170" preserveAspectRatio="none" role="img" aria-label="Courbes de la RAM et de la VRAM du programme">
-        <path class="grille" d="M0 14h500M0 64h500M0 114h500M0 164h500"/>
+      <svg id="detail-svg" viewBox="0 0 500 150" preserveAspectRatio="none" role="img" aria-label="Courbes du programme sur la durée choisie">
+        <path class="grille" d="M0 10h500M0 56h500M0 102h500M0 148h500"/>
         <path class="repere" id="detail-repere" d="" hidden/>
         <polyline class="vert" id="detail-trait-ram" points=""/>
         <polyline class="violet" id="detail-trait-vram" points=""/>
@@ -236,15 +261,16 @@
     </div>
     <dl class="detail-infos">
       <dt>Emplacement</dt><dd id="detail-chemin"></dd>
-      <dt>Lancé</dt><dd id="detail-lance"></dd>
-      <dt>Pic depuis l'ouverture de Goulot</dt><dd id="detail-pic"></dd>
-      <dt>Alerte au-delà de</dt><dd id="detail-alerte"></dd>
-      <dt id="detail-soupcon-titre" hidden>À surveiller</dt><dd id="detail-soupcon" hidden></dd>
+      <dt>Limite de débit</dt><dd id="detail-limite"></dd>
+      <dt>Alerte de mémoire</dt><dd id="detail-alerte"></dd>
+      <dt>Énergie estimée</dt><dd id="detail-energie"></dd>
+      <dt>À surveiller</dt><dd id="detail-soupcon"></dd>
     </dl>
     <div class="dialogue-pied">
       <button type="button" id="detail-dossier">Ouvrir le dossier</button>
       <div class="espace"></div>
-      <button type="button" id="detail-seuil">Changer le seuil</button>
+      <button type="button" id="detail-debit">Limite de débit</button>
+      <button type="button" id="detail-seuil">Seuil d'alerte</button>
       <button type="submit" value="fermer" class="principal">Fermer</button>
     </div>
   </form>

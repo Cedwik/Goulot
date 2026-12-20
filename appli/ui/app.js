@@ -11,7 +11,8 @@ let onglet = 'tous';
 let filtre = '';
 let survol = false; // la souris est sur la liste : on ne change pas l'ordre des lignes
 let cible = null; // programme dont on règle la limite, ou le seuil de mémoire
-let reglage = 'limite'; // ce que règle le curseur : 'limite' (débit) ou 'seuil' (mémoire, voir memoire.js)
+let reglage = 'limite'; // ce que règle le curseur : 'limite' (débit), 'seuil' (mémoire, voir memoire.js) ou 'puissance'
+let epingles = new Set(); // valeurs envoyées au bandeau, sous la forme « valeur, saut de ligne, programme »
 const rangees = new Map(); // nom → éléments de sa ligne
 const historique = { recu: [], envoye: [] };
 const POINTS = 40;
@@ -75,6 +76,50 @@ function courbe(valeurs, trait, aire, capacite = POINTS) {
     : '');
 }
 
+// ---------- les valeurs envoyées au bandeau ----------
+
+const DESSIN_BANDEAU = 'M8 2v6M5 5h6M2.5 11h11v3h-11z';
+const NOMS_VALEURS = {
+  recu: 'le téléchargement', envoye: 'l\'envoi', ram: 'la RAM', vram: 'la VRAM',
+  processeur: 'le processeur', gpu: 'la carte graphique', disque: 'le disque', watts: 'la consommation',
+};
+
+/** Petit bouton qui met une valeur d'un programme dans le bandeau, ou l'en retire. */
+function boutonBandeau(nom, valeur) {
+  const bouton = creer('button', 'vers-bandeau');
+  bouton.type = 'button';
+  bouton.dataset.cible = nom;
+  bouton.dataset.valeur = valeur;
+  bouton.append(dessin(DESSIN_BANDEAU));
+  marquerEpingle(bouton);
+  return bouton;
+}
+
+function marquerEpingle(bouton) {
+  const choisie = epingles.has(bouton.dataset.valeur + '\n' + bouton.dataset.cible);
+  const qui = bouton.dataset.cible === PC ? 'du PC' : 'de ' + bouton.dataset.cible;
+  bouton.setAttribute('aria-pressed', String(choisie));
+  bouton.setAttribute('aria-label', (choisie ? 'Retirer du bandeau ' : 'Mettre dans le bandeau ')
+    + NOMS_VALEURS[bouton.dataset.valeur] + ' ' + qui);
+  bouton.title = choisie ? 'Retirer du bandeau' : 'Mettre dans le bandeau';
+  const tuile = bouton.closest('.tuile');
+  if (tuile) tuile.classList.toggle('choisie', choisie);
+}
+
+function majEpingles() {
+  epingles = new Set((etat.bandeau || []).map(([nom, valeur]) => valeur + '\n' + nom));
+  for (const bouton of document.querySelectorAll('.vers-bandeau')) marquerEpingle(bouton);
+}
+
+document.addEventListener('click', (e) => {
+  const bouton = e.target.closest('.vers-bandeau');
+  if (!bouton) return;
+  e.stopPropagation();
+  demander('epingler', {
+    nom: bouton.dataset.cible, valeur: bouton.dataset.valeur, actif: bouton.getAttribute('aria-pressed') !== 'true',
+  });
+});
+
 /** Icône du programme, lue par le cœur dans son .exe ; sinon la vignette à lettre reste. */
 async function chargerIcone(nom, vignette) {
   try {
@@ -99,8 +144,11 @@ function creerRangee(nom) {
   const caseNom = creer('div', 'nom');
   const vignette = creer('span', 'vignette', nom.charAt(0).toUpperCase());
   vignette.setAttribute('aria-hidden', 'true');
-  caseNom.append(vignette, creer('span', '', nom));
-  caseNom.title = nom;
+  const titre = creer('button', '', nom);
+  titre.type = 'button';
+  titre.title = nom + ' : voir sa fiche';
+  caseNom.append(vignette, titre);
+  titre.addEventListener('click', () => ouvrirDetail(nom));
 
   const colonneDebit = (classe) => {
     const boite = creer('div', 'debit ' + classe);
@@ -108,7 +156,7 @@ function creerRangee(nom) {
     const barre = creer('span', 'barre');
     const plein = creer('i');
     barre.append(plein);
-    boite.append(chiffre, barre);
+    boite.append(chiffre, barre, boutonBandeau(nom, classe === 'recu' ? 'recu' : 'envoye'));
     return { boite, chiffre, barre, plein };
   };
   const recu = colonneDebit('recu');
@@ -241,6 +289,11 @@ function dessinerReglages() {
   for (const b of document.querySelectorAll('[data-unite]')) {
     b.setAttribute('aria-pressed', String((b.dataset.unite === 'mbit') === etat.en_mbit));
   }
+  element('bandeau-visible').setAttribute('aria-checked', String(!!etat.bandeau_visible));
+  element('puissance').textContent = etat.processeur_watts + ' W';
+  element('puissance').className = 'pastille vide';
+  element('premier-plan').setAttribute('aria-pressed', String(!!etat.premier_plan));
+  element('premier-plan').title = etat.premier_plan ? 'Goulot reste au premier plan' : 'Garder Goulot au premier plan';
 }
 
 function dessinerPied() {
@@ -264,6 +317,7 @@ function dessiner() {
   dessinerResume();
   dessinerListe();
   dessinerReglages();
+  majEpingles();
   dessinerPied();
   if (cible !== null) majCurseur();
 }
@@ -307,6 +361,13 @@ function limiteDe(nom) {
 
 function majCurseur() {
   if (reglage === 'seuil') { majCurseurSeuil(); return; }
+  if (reglage === 'puissance') {
+    element('curseur-valeur').textContent = element('curseur-barre').value + ' W';
+    element('curseur-detail').textContent = 'PC de bureau : 65 à 125 W en général · portable : 15 à 45 W';
+    element('curseur-mini').textContent = '10 W';
+    element('curseur-maxi').textContent = '300 W';
+    return;
+  }
   const mo = Number(element('curseur-barre').value);
   const [gros, detail] = etat && etat.en_mbit
     ? [nombre(mo * 8) + ' Mbit/s', 'soit ' + nombre(mo) + ' Mo/s']
@@ -326,9 +387,33 @@ function ouvrirCurseur(nom) {
   element('curseur-titre').textContent = nom === PC ? 'Tout le PC' : nom;
   element('curseur-libelle').textContent = 'Débit maximal de téléchargement';
   element('curseur-retirer').textContent = 'Sans limite';
-  element('curseur-barre').max = 50;
+  bornerCurseur(1, 50, 1);
   element('curseur-barre').value = actuelle ? Math.min(50, Math.max(1, Math.round(actuelle.ko / 1000))) : 10;
   element('curseur-retirer').hidden = !actuelle;
+  majCurseur();
+  dialogue.returnValue = '';
+  dialogue.showModal();
+  element('curseur-barre').focus();
+}
+
+/** Le même curseur sert à trois réglages : chacun pose ses bornes avant sa valeur. */
+function bornerCurseur(mini, maxi, pas) {
+  const barre = element('curseur-barre');
+  barre.min = mini;
+  barre.max = maxi;
+  barre.step = pas;
+}
+
+function ouvrirPuissance() {
+  const dialogue = element('curseur');
+  if (dialogue.open || !etat) return;
+  cible = PC;
+  reglage = 'puissance';
+  element('curseur-titre').textContent = 'Puissance du processeur';
+  element('curseur-libelle').textContent = 'À pleine charge';
+  element('curseur-retirer').hidden = true;
+  bornerCurseur(10, 300, 5);
+  element('curseur-barre').value = Math.min(300, etat.processeur_watts);
   majCurseur();
   dialogue.returnValue = '';
   dialogue.showModal();
@@ -342,6 +427,10 @@ element('curseur').addEventListener('close', () => {
   cible = null;
   if (nom === null) return;
   if (reglage === 'seuil') { fermerCurseurSeuil(nom, choix); return; }
+  if (reglage === 'puissance') {
+    if (choix === 'appliquer') demander('puissance', { watts: Number(element('curseur-barre').value) });
+    return;
+  }
   if (choix === 'appliquer') demander('limiter', { nom, ko: Number(element('curseur-barre').value) * 1000 });
   if (choix === 'retirer') demander('limiter', { nom, ko: null });
 });
@@ -365,12 +454,19 @@ element('demarrage').addEventListener('click', () =>
 for (const bouton of document.querySelectorAll('[data-unite]')) {
   bouton.addEventListener('click', () => demander('unite', { mbit: bouton.dataset.unite === 'mbit' }));
 }
+element('bandeau-visible').addEventListener('click', () =>
+  demander('bandeau_visible', { actif: element('bandeau-visible').getAttribute('aria-checked') !== 'true' }));
+element('bandeau-replacer').addEventListener('click', () => demander('bandeau_replacer'));
+element('puissance').addEventListener('click', ouvrirPuissance);
+// L'épingle de la barre de titre : Goulot reste devant les autres fenêtres.
+element('premier-plan').addEventListener('click', () =>
+  demander('premier_plan', { actif: element('premier-plan').getAttribute('aria-pressed') !== 'true' }));
 
 // ---------- les modules : Réseau, Mémoire ----------
 
 let moduleActif = 'reseau';
 const MODULES = {
-  reseau: ['Débits en direct · Gestionnaire de vitesse', 'Double-clic sur une ligne pour régler sa limite.'],
+  reseau: ['Débits en direct · Gestionnaire de vitesse', 'Clic sur un nom : sa fiche · double-clic sur une ligne : sa limite.'],
   memoire: ['Mémoire en direct · RAM et VRAM', ''],
 };
 

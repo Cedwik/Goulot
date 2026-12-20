@@ -37,6 +37,18 @@ pub enum Demande {
     Seuil { nom: String, mo: Option<u64> },
     /// Alertes pas encore montrées à l'utilisateur.
     Alertes,
+    /// Garde, ou non, la fenêtre de Goulot au premier plan (réglage retenu).
+    PremierPlan { actif: bool },
+    /// Met ou retire une valeur du bandeau : celle d'un programme, ou du PC entier (`*`).
+    Epingler { nom: String, valeur: String, actif: bool },
+    /// Ce que le bandeau montre : ses valeurs du moment, s'il est affiché, sa place.
+    Bandeau,
+    /// Affiche ou masque le bandeau.
+    BandeauVisible { actif: bool },
+    /// Retient la place du bandeau sur l'écran.
+    BandeauPlace { x: i32, y: i32 },
+    /// Puissance du processeur à pleine charge, en watts, pour l'estimation de la consommation.
+    Puissance { watts: u64 },
 }
 
 impl Demande {
@@ -54,6 +66,14 @@ impl Demande {
             Demande::Detail { nom } => json!({ "demande": "detail", "nom": nom }),
             Demande::Seuil { nom, mo } => json!({ "demande": "seuil", "nom": nom, "mo": mo }),
             Demande::Alertes => json!({ "demande": "alertes" }),
+            Demande::PremierPlan { actif } => json!({ "demande": "premier_plan", "actif": actif }),
+            Demande::Epingler { nom, valeur, actif } => {
+                json!({ "demande": "epingler", "nom": nom, "valeur": valeur, "actif": actif })
+            }
+            Demande::Bandeau => json!({ "demande": "bandeau" }),
+            Demande::BandeauVisible { actif } => json!({ "demande": "bandeau_visible", "actif": actif }),
+            Demande::BandeauPlace { x, y } => json!({ "demande": "bandeau_place", "x": x, "y": y }),
+            Demande::Puissance { watts } => json!({ "demande": "puissance", "watts": watts }),
         }
         .to_string()
     }
@@ -85,6 +105,18 @@ impl Demande {
                 Some(mo) => mo.as_u64().zip(nom()).map(|(mo, nom)| Demande::Seuil { nom, mo: Some(mo) }),
             },
             Some("alertes") => Some(Demande::Alertes),
+            Some("premier_plan") => oui_non("actif").map(|actif| Demande::PremierPlan { actif }),
+            Some("epingler") => {
+                let valeur = v.get("valeur").and_then(Value::as_str).map(str::to_string);
+                nom().zip(valeur).zip(oui_non("actif")).map(|((nom, valeur), actif)| Demande::Epingler { nom, valeur, actif })
+            }
+            Some("bandeau") => Some(Demande::Bandeau),
+            Some("bandeau_visible") => oui_non("actif").map(|actif| Demande::BandeauVisible { actif }),
+            Some("bandeau_place") => {
+                let entier = |champ: &str| v.get(champ).and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
+                entier("x").zip(entier("y")).map(|(x, y)| Demande::BandeauPlace { x, y })
+            }
+            Some("puissance") => v.get("watts").and_then(Value::as_u64).map(|watts| Demande::Puissance { watts }),
             _ => None,
         };
         demande.ok_or_else(refus)
@@ -144,6 +176,12 @@ mod tests {
             Demande::Seuil { nom: "lm studio.exe".into(), mo: Some(12_288) },
             Demande::Seuil { nom: "lm studio.exe".into(), mo: None },
             Demande::Alertes,
+            Demande::PremierPlan { actif: true },
+            Demande::Epingler { nom: "*".into(), valeur: "ram".into(), actif: true },
+            Demande::Bandeau,
+            Demande::BandeauVisible { actif: false },
+            Demande::BandeauPlace { x: -1200, y: 840 },
+            Demande::Puissance { watts: 125 },
         ];
         for demande in demandes {
             let ligne = demande.ecrire();
@@ -179,6 +217,11 @@ mod tests {
             r#"{"demande":"detail"}"#,
             r#"{"demande":"seuil","mo":2048}"#,
             r#"{"demande":"seuil","nom":"a.exe","mo":1.5}"#,
+            r#"{"demande":"epingler","nom":"a.exe","actif":true}"#,
+            r#"{"demande":"epingler","nom":"a.exe","valeur":3,"actif":true}"#,
+            r#"{"demande":"bandeau_place","x":1}"#,
+            r#"{"demande":"bandeau_place","x":99999999999,"y":0}"#,
+            r#"{"demande":"puissance","watts":-65}"#,
         ] {
             assert!(Demande::lire(ligne).is_err(), "{ligne}");
         }

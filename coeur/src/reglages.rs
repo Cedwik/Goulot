@@ -13,6 +13,14 @@ pub const TAILLE_MAX_FICHIER: u64 = 65_536;
 /// Seuils d'alerte de mémoire, en Mo de RAM.
 pub const SEUIL_MIN_MO: u64 = 100;
 pub const SEUIL_MAX_MO: u64 = 1_000_000;
+/// Puissance du processeur à pleine charge, en watts, pour estimer la consommation.
+pub const PUISSANCE_MIN: u64 = 10;
+pub const PUISSANCE_MAX: u64 = 500;
+pub const PUISSANCE_TYPE: u64 = 65;
+/// Nombre de valeurs que le bandeau peut montrer.
+pub const BANDEAU_MAX: usize = 12;
+/// Nom réservé au PC entier.
+pub const PC: &str = "*";
 const LIMITES_MAX: usize = 64;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -22,7 +30,7 @@ pub struct Limite {
     pub en_service: bool,
 }
 
-#[derive(Default, Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct Reglages {
     /// nom du programme en minuscules (« steam.exe ») → sa limite
     pub limites: BTreeMap<String, Limite>,
@@ -32,6 +40,31 @@ pub struct Reglages {
     pub en_mbit: bool,
     /// nom du programme → Mo de RAM au-delà desquels alerter
     pub seuils: BTreeMap<String, u64>,
+    /// garder la fenêtre de Goulot au premier plan
+    pub premier_plan: bool,
+    /// valeurs montrées dans le bandeau, dans l'ordre : (programme ou `*`, valeur)
+    pub bandeau: Vec<(String, String)>,
+    pub bandeau_visible: bool,
+    /// coin haut gauche du bandeau, en points de l'écran ; `None` : au-dessus de la barre des tâches
+    pub bandeau_place: Option<(i32, i32)>,
+    /// puissance du processeur à pleine charge, en watts
+    pub processeur_watts: u64,
+}
+
+impl Default for Reglages {
+    fn default() -> Self {
+        Reglages {
+            limites: BTreeMap::new(),
+            tout_le_pc: None,
+            en_mbit: false,
+            seuils: BTreeMap::new(),
+            premier_plan: false,
+            bandeau: Vec::new(),
+            bandeau_visible: true,
+            bandeau_place: None,
+            processeur_watts: PUISSANCE_TYPE,
+        }
+    }
 }
 
 /// Met un nom de programme sous sa forme de référence, ou le refuse.
@@ -51,6 +84,15 @@ pub fn debit_valide(ko: u64) -> bool {
 
 pub fn seuil_valide(mo: u64) -> bool {
     (SEUIL_MIN_MO..=SEUIL_MAX_MO).contains(&mo)
+}
+
+pub fn puissance_valide(watts: u64) -> bool {
+    (PUISSANCE_MIN..=PUISSANCE_MAX).contains(&watts)
+}
+
+/// Nom d'un programme sous sa forme de référence, ou `*` pour le PC entier.
+pub fn normaliser_cible(nom: &str) -> Option<String> {
+    if nom == PC { Some(PC.to_string()) } else { normaliser(nom) }
 }
 
 fn lire_limite(v: &Value) -> Option<Limite> {
@@ -86,6 +128,27 @@ impl Reglages {
         }
         r.tout_le_pc = v.get("tout_le_pc").and_then(lire_limite);
         r.en_mbit = v.get("unite").and_then(Value::as_str) == Some("mbit");
+        r.premier_plan = v.get("premier_plan").and_then(Value::as_bool).unwrap_or(false);
+        r.bandeau_visible = v.get("bandeau_visible").and_then(Value::as_bool).unwrap_or(true);
+        r.processeur_watts =
+            v.get("processeur_watts").and_then(Value::as_u64).filter(|w| puissance_valide(*w)).unwrap_or(PUISSANCE_TYPE);
+        // Position : deux entiers raisonnables, sinon l'emplacement par défaut.
+        r.bandeau_place = v.get("bandeau_place").and_then(Value::as_array).and_then(|p| match p.as_slice() {
+            [x, y] => Some((x.as_i64()?, y.as_i64()?)),
+            _ => None,
+        })
+        .filter(|(x, y)| x.abs() <= 100_000 && y.abs() <= 100_000)
+        .map(|(x, y)| (x as i32, y as i32));
+        if let Some(valeurs) = v.get("bandeau").and_then(Value::as_array) {
+            for valeur in valeurs {
+                if let (Some(nom), Some(quoi)) = (
+                    valeur.get(0).and_then(Value::as_str).and_then(normaliser_cible),
+                    valeur.get(1).and_then(Value::as_str),
+                ) {
+                    r.epingler(&nom, quoi, true);
+                }
+            }
+        }
         if let Some(seuils) = v.get("seuils_mo").and_then(Value::as_object) {
             for (nom, valeur) in seuils {
                 if let (Some(nom), Some(mo)) = (normaliser(nom), valeur.as_u64()) {
@@ -112,6 +175,11 @@ impl Reglages {
             "tout_le_pc": self.tout_le_pc.as_ref().map(ecrire_limite),
             "unite": if self.en_mbit { "mbit" } else { "mo" },
             "seuils_mo": self.seuils,
+            "premier_plan": self.premier_plan,
+            "bandeau": self.bandeau,
+            "bandeau_visible": self.bandeau_visible,
+            "bandeau_place": self.bandeau_place,
+            "processeur_watts": self.processeur_watts,
         });
         serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into())
     }
@@ -154,6 +222,27 @@ impl Reglages {
         }
     }
 
+    /// Met (`true`) ou retire une valeur du bandeau. `nom` : déjà normalisé, ou `*`.
+    /// Rend `false` si la demande est refusée (valeur inconnue, bandeau plein).
+    pub fn epingler(&mut self, nom: &str, quoi: &str, actif: bool) -> bool {
+        if !crate::memoire::VALEURS.contains(&quoi) {
+            return false;
+        }
+        let place = self.bandeau.iter().position(|(n, q)| n == nom && q == quoi);
+        match (actif, place) {
+            (true, Some(_)) | (false, None) => true,
+            (false, Some(i)) => {
+                self.bandeau.remove(i);
+                true
+            }
+            (true, None) if self.bandeau.len() < BANDEAU_MAX => {
+                self.bandeau.push((nom.to_string(), quoi.to_string()));
+                true
+            }
+            (true, None) => false,
+        }
+    }
+
     /// Limites à appliquer en ce moment : programme → Ko/s.
     pub fn en_service(&self) -> BTreeMap<String, u64> {
         self.limites
@@ -184,6 +273,41 @@ mod tests {
         assert_eq!(Reglages::lire(&r.ecrire()).unwrap(), r);
         assert!(r.poser_seuil("lm studio.exe", Some(12_288)));
         assert_eq!(Reglages::lire(&r.ecrire()).unwrap(), r);
+    }
+
+    #[test]
+    fn bandeau_premier_plan_et_puissance_font_l_aller_retour() {
+        let mut r = Reglages::default();
+        assert!(r.bandeau_visible && !r.premier_plan && r.processeur_watts == 65);
+        assert!(r.epingler("lm studio.exe", "vram", true));
+        assert!(r.epingler("*", "ram", true));
+        assert!(r.epingler("*", "ram", true), "deux fois la même valeur : une seule entrée");
+        assert_eq!(r.bandeau.len(), 2);
+        assert!(!r.epingler("a.exe", "temperature", true));
+        r.premier_plan = true;
+        r.bandeau_visible = false;
+        r.bandeau_place = Some((-1200, 840));
+        r.processeur_watts = 125;
+        assert_eq!(Reglages::lire(&r.ecrire()).unwrap(), r);
+        assert!(r.epingler("lm studio.exe", "vram", false));
+        assert_eq!(r.bandeau, vec![("*".to_string(), "ram".to_string())]);
+        for i in 0..11 {
+            assert!(r.epingler(&format!("p{i}.exe"), "ram", true));
+        }
+        assert!(!r.epingler("de-trop.exe", "ram", true), "douze valeurs au plus");
+    }
+
+    #[test]
+    fn reglages_du_bandeau_douteux_ignores() {
+        let lu = Reglages::lire(
+            r#"{"bandeau": [["Chrome.EXE", "ram"], ["a.exe", "inconnue"], ["..\\x.exe", "ram"], "ram", ["*"]],
+                "bandeau_place": [5000000, 3], "processeur_watts": 9000, "premier_plan": "oui"}"#,
+        )
+        .unwrap();
+        assert_eq!(lu.bandeau, vec![("chrome.exe".to_string(), "ram".to_string())]);
+        assert_eq!(lu.bandeau_place, None);
+        assert_eq!(lu.processeur_watts, 65);
+        assert!(!lu.premier_plan);
     }
 
     #[test]

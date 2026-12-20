@@ -18,6 +18,8 @@
     ['un nom de programme vraiment très long pour voir.exe', 9, 0, 0], ['<b>balise</b>.exe', 8, 0, 0],
   ];
   const seuils = new Map([['lm studio.exe', 12288], ['chrome.exe', 2048]]);
+  let premierPlan = false, bandeauVisible = true, puissance = 65;
+  const bandeau = [['*', 'ram'], ['lm studio.exe', 'vram']];
   window.__appels = [];
   const invoke = async (commande, p) => {
     window.__appels.push([commande, p]);
@@ -28,7 +30,8 @@
         const vague = 0.75 + 0.25 * Math.sin(tour / 2 + nom.length);
         return { nom, recu: Math.round(recu * vague), envoye: Math.round(envoye * vague), ko: l ? l.ko : null, en_service: l ? l.en_service : false };
       }).sort((a, b) => (b.recu + b.envoye) - (a.recu + a.envoye) || a.nom.localeCompare(b.nom));
-      return { version: '1.0.0', construction: '5', date: '2026-12-18T19:40:00Z', erreur: window.__erreur || null, en_mbit: enMbit, demarrage, pc, lignes };
+      return { version: '1.0.0', construction: '5', date: '2026-12-18T19:40:00Z', erreur: window.__erreur || null, en_mbit: enMbit, demarrage, pc, lignes,
+        premier_plan: premierPlan, bandeau: bandeau.map((b) => [...b]), bandeau_visible: bandeauVisible, processeur_watts: puissance };
     }
     if (commande === 'limiter') {
       if (p.ko !== null && (p.ko < 10 || p.ko > 1000000)) throw 'Débit refusé.';
@@ -37,6 +40,20 @@
     }
     if (commande === 'activer') { const l = p.nom === '*' ? pc : limites.get(p.nom); if (l) l.en_service = p.actif; }
     if (commande === 'unite') enMbit = p.mbit;
+    if (commande === 'premier_plan') premierPlan = p.actif;
+    if (commande === 'bandeau_visible') bandeauVisible = p.actif;
+    if (commande === 'bandeau_replacer') bandeauVisible = true;
+    if (commande === 'puissance') { if (p.watts < 10 || p.watts > 500) throw 'Puissance refusée.'; puissance = p.watts; }
+    if (commande === 'epingler') {
+      const rang = bandeau.findIndex(([n, v]) => n === p.nom && v === p.valeur);
+      if (p.actif && rang < 0) { if (bandeau.length >= 12) throw 'Le bandeau est plein : 12 valeurs au plus.'; bandeau.push([p.nom, p.valeur]); }
+      if (!p.actif && rang >= 0) bandeau.splice(rang, 1);
+    }
+    if (commande === 'bandeau') {
+      const GO = 2 ** 30, nombres = { ram: 18.5 * GO, vram: 8.4 * GO, recu: 11800000, envoye: 96000, processeur: 12.5, gpu: 64, disque: 2400000, watts: 187.4 };
+      return { visible: bandeauVisible, place: null, en_mbit: enMbit, valeurs: (window.__bandeauVide ? [] : bandeau).map(([nom, valeur]) =>
+        ({ nom, valeur, nombre: nombres[valeur], total: nom === '*' && valeur === 'ram' ? 32 * GO : null })) };
+    }
     if (commande === 'demarrage') demarrage = p.actif;
     if (commande === 'icone') {
       if (p.nom !== 'chrome.exe') return null;
@@ -59,12 +76,18 @@
       return reponse;
     }
     if (commande === 'detail') {
-      const trouve = memoire.find((m) => m[0] === p.nom);
+      const connu = base.find((l) => l[0] === p.nom);
+      const trouve = memoire.find((m) => m[0] === p.nom) || (connu ? [p.nom, 120, 0, 0] : null);
       if (!trouve) throw 'Ce programme n\u2019est plus suivi.';
       const [nom, ram, vram, coincidences] = trouve;
       const MO = 2 ** 20;
-      const serie = (n) => Array.from({ length: n }, (_, i) => [Math.round(i < n / 3 ? ram * 0.3 : ram), Math.round(i < n / 3 ? vram * 0.1 : vram)]);
-      return { nom, ram: ram * MO, vram: vram * MO, processeur: 3.5, processus: 2, debut: Date.now() - 5400000,
+      const l = limites.get(nom);
+      const serie = (n) => Array.from({ length: n }, (_, i) => [Math.round(i < n / 3 ? ram * 0.3 : ram), Math.round(i < n / 3 ? vram * 0.1 : vram),
+        35 + (i % 7) * 10, 400 + i * 20, connu ? Math.round(connu[1] / 1000) : 0, connu ? Math.round(connu[2] / 1000) : 0]);
+      return { nom, ram: ram * MO, vram: vram * MO, processeur: 3.5, gpu: vram > 0 ? 41.5 : 0, disque: 2400000,
+        recu: connu ? connu[1] : 0, envoye: connu ? connu[2] : 0, watts_gpu: vram > 0 ? 128.4 : 0, watts_processeur: 2.3 * puissance / 65,
+        capteur_gpu: !window.__sansCarte, energie: 1420, limite: l ? { ko: l.ko, en_service: l.en_service } : null,
+        processus: 2, debut: Date.now() - 5400000,
         pic_ram: ram * 1.05 * MO, pic_vram: vram * MO, seuil: seuils.has(nom) ? seuils.get(nom) : null, coincidences,
         raison: coincidences ? 'processeur passé de 38 % à 0 % à l\u2019ouverture d\u2019un outil de contrôle' : null,
         heure: serie(60), jour: serie(8), semaine: [], chemin: nom === 'svchost.exe' ? null : 'C:\\Program Files\\Essai\\' + nom };

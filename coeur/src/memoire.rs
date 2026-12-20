@@ -57,6 +57,10 @@ pub struct Mesure {
     pub vram: u64,
     /// temps de processeur consommé depuis le lancement, en centaines de nanosecondes
     pub processeur: u64,
+    /// part de la carte graphique utilisée, en pour cent
+    pub gpu: f64,
+    /// octets lus et écrits depuis le lancement
+    pub disque: u64,
     /// heure de lancement, en millisecondes depuis 1970
     pub debut: u64,
 }
@@ -69,6 +73,8 @@ pub struct Totaux {
     pub vram_totale: Option<u64>,
     /// nombre de processeurs logiques
     pub coeurs: u32,
+    /// puissance que tire la carte graphique en ce moment, en watts, si son capteur est lisible
+    pub gpu_watts: Option<f64>,
 }
 
 /// Une alerte à montrer une fois à l'utilisateur.
@@ -78,14 +84,19 @@ pub struct Alerte {
     pub texte: String,
 }
 
-/// Les derniers points d'une série, en Mo : (RAM, VRAM).
+/// Les séries gardées dans l'historique, dans cet ordre : RAM (Mo), VRAM (Mo),
+/// processeur (millièmes du processeur entier), puissance (dixièmes de watt),
+/// téléchargement (Ko/s), envoi (Ko/s).
+pub const SERIES: usize = 6;
+type Point = [u32; SERIES];
+
 #[derive(Default)]
 struct Anneau {
-    points: VecDeque<(u32, u32)>,
+    points: VecDeque<Point>,
 }
 
 impl Anneau {
-    fn pousser(&mut self, point: (u32, u32), capacite: usize) {
+    fn pousser(&mut self, point: Point, capacite: usize) {
         if self.points.len() >= capacite {
             self.points.pop_front();
         }
@@ -93,21 +104,23 @@ impl Anneau {
     }
 
     /// Moyenne des `n` derniers points.
-    fn moyenne(&self, n: usize) -> (u32, u32) {
-        let pris: Vec<&(u32, u32)> = self.points.iter().rev().take(n).collect();
-        if pris.is_empty() {
-            return (0, 0);
+    fn moyenne(&self, n: usize) -> Point {
+        let pris = self.points.len().min(n);
+        let mut somme = [0u64; SERIES];
+        for point in self.points.iter().rev().take(pris) {
+            for (s, v) in somme.iter_mut().zip(point) {
+                *s += *v as u64;
+            }
         }
-        let somme = pris.iter().fold((0u64, 0u64), |s, p| (s.0 + p.0 as u64, s.1 + p.1 as u64));
-        ((somme.0 / pris.len() as u64) as u32, (somme.1 / pris.len() as u64) as u32)
+        somme.map(|s| (s / pris.max(1) as u64) as u32)
     }
 
     fn vide(&self) -> bool {
-        self.points.iter().all(|p| *p == (0, 0))
+        self.points.iter().all(|p| *p == [0; SERIES])
     }
 
-    fn paires(&self) -> Value {
-        self.points.iter().map(|(ram, vram)| json!([ram, vram])).collect()
+    fn points(&self) -> Value {
+        self.points.iter().map(|p| json!(p)).collect()
     }
 }
 
@@ -117,23 +130,24 @@ struct Historique {
     heure: Anneau,
     jour: Anneau,
     semaine: Anneau,
-    /// relevés de la minute en cours : sommes en octets, et leur nombre
-    somme: (u64, u64),
+    /// relevés de la minute en cours : leurs sommes, et leur nombre
+    somme: [u64; SERIES],
     releves: u32,
 }
 
 impl Historique {
-    fn compter(&mut self, ram: u64, vram: u64) {
-        self.somme.0 += ram;
-        self.somme.1 += vram;
+    fn compter(&mut self, valeurs: [u64; SERIES]) {
+        for (s, v) in self.somme.iter_mut().zip(valeurs) {
+            *s += v;
+        }
         self.releves += 1;
     }
 
     /// Ferme la minute `numero` (comptée depuis le début du suivi).
     fn fermer_minute(&mut self, numero: u64) {
         let n = self.releves.max(1) as u64;
-        let point = ((self.somme.0 / n / MO) as u32, (self.somme.1 / n / MO) as u32);
-        self.somme = (0, 0);
+        let point = self.somme.map(|s| (s / n).min(u32::MAX as u64) as u32);
+        self.somme = [0; SERIES];
         self.releves = 0;
         self.heure.pousser(point, POINTS_HEURE);
         if (numero + 1).is_multiple_of(MINUTES_PAR_POINT_JOUR as u64) {
@@ -152,6 +166,18 @@ struct Programme {
     vram: u64,
     /// part du processeur entier, en pour cent
     processeur: f64,
+    /// part de la carte graphique, en pour cent
+    gpu: f64,
+    /// octets lus et écrits par seconde
+    disque: u64,
+    /// octets reçus et envoyés par seconde, quand Goulot compte les débits
+    recu: u64,
+    envoye: u64,
+    /// puissance estimée, en watts : part mesurée (carte graphique) et part estimée (processeur)
+    watts_gpu: f64,
+    watts_processeur: f64,
+    /// énergie estimée depuis le début du suivi, en wattheures
+    energie: f64,
     debut: u64,
     /// un de ses processus, pour retrouver l'emplacement du fichier
     pid: u32,
@@ -168,8 +194,14 @@ struct Programme {
 #[derive(Default)]
 pub struct Suivi {
     programmes: BTreeMap<String, Programme>,
-    /// temps de processeur de chaque processus au relevé précédent
+    /// temps de processeur et octets lus et écrits de chaque processus au relevé précédent
     processeur_avant: HashMap<u32, u64>,
+    disque_avant: HashMap<u32, u64>,
+    /// puissance du processeur à pleine charge, en watts (0 : pas d'estimation)
+    processeur_watts: f64,
+    /// débits donnés depuis le dernier relevé
+    debits: HashMap<String, (u64, u64)>,
+    debits_frais: bool,
     instant_avant: Option<f64>,
     minute: Option<u64>,
     outil_present: bool,
@@ -205,7 +237,89 @@ fn go(octets: u64) -> String {
     format!("{:.1} Go", octets as f64 / (1u64 << 30) as f64).replace('.', ",")
 }
 
+impl Programme {
+    fn watts(&self) -> f64 {
+        self.watts_gpu + self.watts_processeur
+    }
+
+    /// Les valeurs du moment, dans l'ordre des séries de l'historique.
+    fn series(&self) -> [u64; SERIES] {
+        [
+            self.ram / MO,
+            self.vram / MO,
+            (self.processeur * 10.0) as u64,
+            (self.watts() * 10.0) as u64,
+            self.recu / 1000,
+            self.envoye / 1000,
+        ]
+    }
+
+    /// Une valeur du moment, par son nom (voir `VALEURS`).
+    fn valeur(&self, quoi: &str) -> Option<f64> {
+        Some(match quoi {
+            "recu" => self.recu as f64,
+            "envoye" => self.envoye as f64,
+            "ram" => self.ram as f64,
+            "vram" => self.vram as f64,
+            "processeur" => self.processeur,
+            "gpu" => self.gpu,
+            "disque" => self.disque as f64,
+            "watts" => self.watts(),
+            _ => return None,
+        })
+    }
+}
+
+/// Les valeurs qu'on peut mettre dans le bandeau : débits et disque en octets
+/// par seconde, mémoires en octets, processeur et carte graphique en pour cent,
+/// puissance en watts.
+pub const VALEURS: [&str; 8] = ["recu", "envoye", "ram", "vram", "processeur", "gpu", "disque", "watts"];
+
 impl Suivi {
+    /// Puissance que tire le processeur à pleine charge, en watts : la base de l'estimation.
+    pub fn regler_puissance(&mut self, watts: u64) {
+        self.processeur_watts = watts as f64;
+    }
+
+    /// Débits du moment (programme, octets reçus et envoyés par seconde), tant que
+    /// Goulot les compte. Ils valent pour le prochain relevé seulement.
+    pub fn debits(&mut self, debits: impl Iterator<Item = (String, u64, u64)>) {
+        self.debits = debits.map(|(nom, recu, envoye)| (nom, (recu, envoye))).collect();
+        self.debits_frais = true;
+    }
+
+    /// Une valeur du moment pour le bandeau : celle d'un programme, ou du PC entier (`*`).
+    /// `None` : valeur inconnue. Un programme fermé vaut zéro.
+    pub fn valeur(&self, nom: &str, quoi: &str) -> Option<f64> {
+        if !VALEURS.contains(&quoi) {
+            return None;
+        }
+        if nom != "*" {
+            return Some(self.programmes.get(nom).and_then(|p| p.valeur(quoi)).unwrap_or(0.0));
+        }
+        Some(match quoi {
+            "ram" => self.totaux.ram_utilisee as f64,
+            "vram" => self.vram_utilisee as f64,
+            "watts" => self.watts_pc(),
+            _ => self.programmes.values().filter_map(|p| p.valeur(quoi)).sum(),
+        })
+    }
+
+    /// Total de la mémoire correspondante, pour afficher un pourcentage du PC.
+    pub fn total(&self, quoi: &str) -> Option<u64> {
+        match quoi {
+            "ram" => Some(self.totaux.ram_totale).filter(|t| *t > 0),
+            "vram" => self.totaux.vram_totale,
+            _ => None,
+        }
+    }
+
+    /// Puissance estimée du PC : toute la carte graphique, et la part du processeur en usage.
+    fn watts_pc(&self) -> f64 {
+        let processeur: f64 = self.programmes.values().map(|p| p.watts_processeur).sum();
+        self.totaux.gpu_watts.unwrap_or(0.0) + processeur
+    }
+
     /// Seuils d'alerte, en Mo de RAM par programme.
     pub fn regler_seuils(&mut self, seuils_mo: &BTreeMap<String, u64>) {
         self.seuils = seuils_mo.iter().map(|(nom, mo)| (nom.clone(), mo * MO)).collect();
@@ -250,12 +364,15 @@ impl Suivi {
             ram: u64,
             vram: u64,
             processeur: f64,
+            gpu: f64,
+            disque: u64,
             debut: u64,
             pid: u32,
             processus: u32,
         }
         let mut groupes: BTreeMap<&str, Groupe> = BTreeMap::new();
         let mut processeur_maintenant = HashMap::with_capacity(mesures.len());
+        let mut disque_maintenant = HashMap::with_capacity(mesures.len());
         // part du processeur de chaque processus, pour la consommation propre de Goulot
         let mut parts: HashMap<u32, f64> = HashMap::with_capacity(mesures.len());
         for m in mesures {
@@ -267,10 +384,17 @@ impl Suivi {
             };
             processeur_maintenant.insert(m.pid, m.processeur);
             parts.insert(m.pid, part);
+            let lecture = match (duree, self.disque_avant.get(&m.pid)) {
+                (Some(duree), Some(avant)) if m.disque >= *avant => ((m.disque - avant) as f64 / duree) as u64,
+                _ => 0,
+            };
+            disque_maintenant.insert(m.pid, m.disque);
             let g = groupes.entry(m.nom.as_str()).or_insert(Groupe {
                 ram: 0,
                 vram: 0,
                 processeur: 0.0,
+                gpu: 0.0,
+                disque: 0,
                 debut: m.debut,
                 pid: m.pid,
                 processus: 0,
@@ -278,6 +402,8 @@ impl Suivi {
             g.ram += m.ram;
             g.vram += m.vram;
             g.processeur += part;
+            g.gpu += m.gpu.max(0.0);
+            g.disque += lecture;
             g.processus += 1;
             if m.debut != 0 && (g.debut == 0 || m.debut < g.debut) {
                 g.debut = m.debut;
@@ -285,6 +411,13 @@ impl Suivi {
             }
         }
         self.processeur_avant = processeur_maintenant;
+        self.disque_avant = disque_maintenant;
+        // La puissance de la carte graphique se partage selon l'usage que chacun en fait ;
+        // si les parts dépassent 100 %, elles sont ramenées à 100 %.
+        let gpu_total: f64 = groupes.values().map(|g| g.gpu).sum();
+        let watts_par_point = totaux.gpu_watts.unwrap_or(0.0) / gpu_total.max(100.0);
+        let debits = if self.debits_frais { std::mem::take(&mut self.debits) } else { HashMap::new() };
+        self.debits_frais = false;
 
         // 2. Un outil de contrôle vient-il de s'ouvrir ? On retient l'activité d'avant.
         let outil = OUTILS.iter().any(|nom| groupes.contains_key(nom));
@@ -309,6 +442,12 @@ impl Suivi {
             programme.ram = 0;
             programme.vram = 0;
             programme.processeur = 0.0;
+            programme.gpu = 0.0;
+            programme.disque = 0;
+            programme.recu = 0;
+            programme.envoye = 0;
+            programme.watts_gpu = 0.0;
+            programme.watts_processeur = 0.0;
             programme.processus = 0;
         }
         for (nom, g) in &groupes {
@@ -319,6 +458,12 @@ impl Suivi {
             p.ram = g.ram;
             p.vram = g.vram;
             p.processeur = g.processeur;
+            p.gpu = g.gpu;
+            p.disque = g.disque;
+            (p.recu, p.envoye) = debits.get(*nom).copied().unwrap_or((0, 0));
+            p.watts_gpu = g.gpu * watts_par_point;
+            p.watts_processeur = self.processeur_watts * g.processeur / 100.0;
+            p.energie += p.watts() * duree.unwrap_or(0.0) / 3600.0;
             p.debut = g.debut;
             p.pid = g.pid;
             p.processus = g.processus;
@@ -406,10 +551,18 @@ impl Suivi {
             });
         }
         self.minute = Some(minute);
+        let mut ensemble = [0u64; SERIES];
         for programme in self.programmes.values_mut() {
-            programme.historique.compter(programme.ram, programme.vram);
+            let series = programme.series();
+            programme.historique.compter(series);
+            for (total, v) in ensemble.iter_mut().zip(series).skip(2) {
+                *total += v;
+            }
         }
-        self.general.compter(totaux.ram_utilisee, self.vram_utilisee);
+        ensemble[0] = totaux.ram_utilisee / MO;
+        ensemble[1] = self.vram_utilisee / MO;
+        ensemble[3] = (self.watts_pc() * 10.0) as u64;
+        self.general.compter(ensemble);
     }
 
     /// Ce que l'onglet Mémoire affiche. `courbes` : avec les courbes sur une heure,
@@ -431,7 +584,7 @@ impl Suivi {
                     "coincidences": p.coincidences,
                 });
                 if courbes {
-                    ligne["courbe"] = p.historique.heure.points.iter().map(|(ram, _)| *ram).collect();
+                    ligne["courbe"] = p.historique.heure.points.iter().map(|point| point[0]).collect();
                 }
                 ligne
             })
@@ -448,7 +601,7 @@ impl Suivi {
             "lignes": lignes,
         });
         if courbes {
-            v["courbe"] = self.general.heure.paires();
+            v["courbe"] = self.general.heure.points.iter().map(|point| json!([point[0], point[1]])).collect();
         }
         v
     }
@@ -461,6 +614,14 @@ impl Suivi {
             "ram": p.ram,
             "vram": p.vram,
             "processeur": p.processeur,
+            "gpu": p.gpu,
+            "disque": p.disque,
+            "recu": p.recu,
+            "envoye": p.envoye,
+            "watts_gpu": p.watts_gpu,
+            "watts_processeur": p.watts_processeur,
+            "capteur_gpu": self.totaux.gpu_watts.is_some(),
+            "energie": p.energie,
             "processus": p.processus,
             "debut": p.debut,
             "pic_ram": p.pic_ram,
@@ -468,9 +629,9 @@ impl Suivi {
             "seuil": self.seuils.get(nom).map(|octets| octets / MO),
             "coincidences": p.coincidences,
             "raison": p.raison,
-            "heure": p.historique.heure.paires(),
-            "jour": p.historique.jour.paires(),
-            "semaine": p.historique.semaine.paires(),
+            "heure": p.historique.heure.points(),
+            "jour": p.historique.jour.points(),
+            "semaine": p.historique.semaine.points(),
         }))
     }
 }
@@ -502,11 +663,11 @@ mod tests {
     const GO: u64 = 1 << 30;
 
     fn mesure(pid: u32, nom: &str, ram: u64, vram: u64, processeur: u64) -> Mesure {
-        Mesure { pid, parent: 0, nom: nom.into(), ram, vram, processeur, debut: 1_000 + pid as u64 }
+        Mesure { pid, parent: 0, nom: nom.into(), ram, vram, processeur, gpu: 0.0, disque: 0, debut: 1_000 + pid as u64 }
     }
 
     fn totaux() -> Totaux {
-        Totaux { ram_utilisee: 10 * GO, ram_totale: 32 * GO, vram_totale: Some(12 * GO), coeurs: 4 }
+        Totaux { ram_utilisee: 10 * GO, ram_totale: 32 * GO, vram_totale: Some(12 * GO), coeurs: 4, gpu_watts: None }
     }
 
     /// Temps de processeur cumulé qui donne `pour_cent` du PC (4 cœurs) pendant `secondes`.
@@ -568,7 +729,7 @@ mod tests {
         s.relever(30.0, &[mesure(1, "a.exe", 3 * GO, 2 * GO, 0)], totaux());
         s.relever(60.0, &[mesure(1, "a.exe", 4 * GO, 0, 0)], totaux());
         let d = s.detail("a.exe").unwrap();
-        assert_eq!(d["heure"], json!([[2048, 1024]]));
+        assert_eq!(d["heure"], json!([[2048, 1024, 0, 0, 0, 0]]));
         assert_eq!(d["pic_ram"], 4 * GO);
         assert_eq!(d["pic_vram"], 2 * GO);
         let v = s.liste(true);
@@ -587,7 +748,7 @@ mod tests {
         assert_eq!(d["heure"].as_array().unwrap().len(), 60);
         assert_eq!(d["jour"].as_array().unwrap().len(), 96);
         assert_eq!(d["semaine"].as_array().unwrap().len(), 84);
-        assert_eq!(d["semaine"][0], json!([1024, 0]));
+        assert_eq!(d["semaine"][0], json!([1024, 0, 0, 0, 0, 0]));
     }
 
     #[test]
@@ -745,6 +906,84 @@ mod tests {
         // Une somme des programmes supérieure au total ne donne jamais un écart négatif.
         s.relever(125.0, &mesures, Totaux { ram_utilisee: GO, ..totaux() });
         assert_eq!(s.liste(false)["ecart"], 0);
+    }
+
+    #[test]
+    fn la_puissance_se_partage_entre_carte_graphique_mesuree_et_processeur_estime() {
+        let mut s = Suivi::default();
+        s.regler_puissance(100);
+        let avec_carte = Totaux { gpu_watts: Some(200.0), ..totaux() };
+        let instant = |t: f64| vec![
+            Mesure { gpu: 60.0, ..mesure(1, "jeu.exe", GO, GO, temps(20.0, t)) },
+            Mesure { gpu: 20.0, ..mesure(2, "video.exe", GO, GO, temps(10.0, t)) },
+            mesure(3, "calcul.exe", GO, 0, temps(50.0, t)),
+        ];
+        s.relever(0.0, &instant(0.0), avec_carte);
+        s.relever(3600.0, &instant(3600.0), avec_carte);
+        // Carte : 200 W, dont 60 % pour le jeu ; processeur : 100 W à pleine charge, dont 20 %.
+        let jeu = s.detail("jeu.exe").unwrap();
+        assert!((jeu["watts_gpu"].as_f64().unwrap() - 120.0).abs() < 0.01);
+        assert!((jeu["watts_processeur"].as_f64().unwrap() - 20.0).abs() < 0.01);
+        assert_eq!(jeu["capteur_gpu"], true);
+        // Une heure à 140 W : 140 Wh.
+        assert!((jeu["energie"].as_f64().unwrap() - 140.0).abs() < 0.1);
+        assert!((s.valeur("calcul.exe", "watts").unwrap() - 50.0).abs() < 0.01);
+        // Le PC : toute la carte, plus 80 % du processeur.
+        assert!((s.valeur("*", "watts").unwrap() - 280.0).abs() < 0.01);
+        assert_eq!(s.valeur("jeu.exe", "gpu"), Some(60.0));
+        assert_eq!(s.valeur("*", "gpu"), Some(80.0));
+    }
+
+    #[test]
+    fn des_parts_de_carte_graphique_au_dela_de_100_ne_depassent_pas_sa_puissance() {
+        let mut s = Suivi::default();
+        let mesures = [
+            Mesure { gpu: 90.0, ..mesure(1, "a.exe", GO, 0, 0) },
+            Mesure { gpu: 90.0, ..mesure(2, "b.exe", GO, 0, 0) },
+        ];
+        s.relever(0.0, &mesures, Totaux { gpu_watts: Some(180.0), ..totaux() });
+        assert!((s.valeur("a.exe", "watts").unwrap() - 90.0).abs() < 0.01);
+        // Sans capteur ni puissance de processeur réglée : aucune estimation.
+        let mut sans = Suivi::default();
+        sans.relever(0.0, &mesures, totaux());
+        assert_eq!(sans.valeur("a.exe", "watts"), Some(0.0));
+        assert_eq!(sans.detail("a.exe").unwrap()["capteur_gpu"], false);
+    }
+
+    #[test]
+    fn le_disque_et_les_debits_entrent_dans_les_valeurs_et_l_historique() {
+        let mut s = Suivi::default();
+        s.relever(0.0, &[Mesure { disque: 0, ..mesure(1, "a.exe", GO, 0, 0) }], totaux());
+        s.debits([("a.exe".to_string(), 2_000_000, 50_000)].into_iter());
+        s.relever(10.0, &[Mesure { disque: 30_000_000, ..mesure(1, "a.exe", GO, 0, 0) }], totaux());
+        assert_eq!(s.valeur("a.exe", "disque"), Some(3_000_000.0));
+        assert_eq!(s.valeur("a.exe", "recu"), Some(2_000_000.0));
+        assert_eq!(s.valeur("*", "envoye"), Some(50_000.0));
+        // Les débits ne valent que pour un relevé : sans nouvelles, ils retombent à zéro.
+        s.relever(20.0, &[Mesure { disque: 30_000_000, ..mesure(1, "a.exe", GO, 0, 0) }], totaux());
+        assert_eq!(s.valeur("a.exe", "recu"), Some(0.0));
+        assert_eq!(s.valeur("a.exe", "disque"), Some(0.0));
+        s.relever(60.0, &[Mesure { disque: 30_000_000, ..mesure(1, "a.exe", GO, 0, 0) }], totaux());
+        // Minute 0 : trois relevés, dont un à 2 000 Ko/s reçus et 50 envoyés.
+        assert_eq!(s.detail("a.exe").unwrap()["heure"], json!([[1024, 0, 0, 0, 666, 16]]));
+    }
+
+    #[test]
+    fn les_valeurs_du_bandeau_sont_verifiees() {
+        let mut s = Suivi::default();
+        s.relever(0.0, &[mesure(1, "a.exe", 2 * GO, GO, 0)], totaux());
+        assert_eq!(s.valeur("a.exe", "ram"), Some((2 * GO) as f64));
+        assert_eq!(s.valeur("*", "ram"), Some((10 * GO) as f64));
+        assert_eq!(s.valeur("*", "vram"), Some(GO as f64));
+        assert_eq!(s.total("ram"), Some(32 * GO));
+        assert_eq!(s.total("vram"), Some(12 * GO));
+        assert_eq!(s.total("watts"), None);
+        // Programme fermé ou inconnu : zéro. Valeur inconnue : refusée.
+        assert_eq!(s.valeur("ferme.exe", "ram"), Some(0.0));
+        assert_eq!(s.valeur("a.exe", "temperature"), None);
+        for quoi in VALEURS {
+            assert!(s.valeur("a.exe", quoi).is_some() && s.valeur("*", quoi).is_some(), "{quoi}");
+        }
     }
 
     #[test]

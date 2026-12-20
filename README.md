@@ -3,6 +3,8 @@
 Montre en direct le débit de chaque programme sous Windows 11 et limite son **téléchargement** :
 un programme précis (Steam, un navigateur, LM Studio…) ou le PC entier. Depuis la version 1.2,
 l'onglet **Mémoire** suit aussi la RAM et la mémoire de la carte graphique (VRAM) de chaque programme.
+Depuis la version 1.3 : une épingle pour garder Goulot au premier plan, un **bandeau** toujours
+visible avec les valeurs de votre choix, et une **fiche complète** par programme, watts compris.
 
 ## Installation
 
@@ -21,12 +23,14 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 
 - **La liste** montre chaque programme connecté au réseau, son téléchargement et son envoi,
   les plus gourmands en haut. Les cartes du dessus donnent les totaux et le nombre de limites en service.
+- **La fiche d'un programme** : clic sur son nom (voir « La fiche, l'épingle et le bandeau »).
 - **Poser une limite** : double-clic sur la ligne, ou bouton « + ». Un curseur de 1 à 50 Mo/s s'ouvre ;
   flèches du clavier pour régler, Entrée pour appliquer, Échap pour annuler.
 - **Changer ou retirer** : clic sur la pastille ou le crayon, puis « Sans limite » pour la retirer.
 - **Limite en service** : l'interrupteur met la limite en pause sans la perdre (pastille grise).
 - **Recherche et onglets** : Tous, Actifs (ceux qui échangent en ce moment), Limités.
-- **Roue dentée** : limite « Tout le PC », lancement avec Windows, unité Mo/s ou Mbit/s.
+- **Roue dentée** : limite « Tout le PC », lancement avec Windows, bandeau, puissance du processeur,
+  unité Mo/s ou Mbit/s.
 - **Fermer la fenêtre** la range près de l'horloge : les limites continuent d'agir.
   Clic sur l'icône pour la rouvrir ; clic droit puis « Quitter Goulot » rend tout le débit.
 
@@ -49,6 +53,29 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 - L'historique est gardé tant que Goulot tourne ; il repart de zéro quand Goulot est quitté.
 - `goulot.exe --memoire` ouvre directement cet onglet.
 - En bas à gauche, ce que Goulot consomme lui-même, fenêtre comprise.
+
+## La fiche, l'épingle et le bandeau
+
+- **L'épingle**, en haut à droite à côté de « Réduire » : allumée, la fenêtre de Goulot reste devant
+  les autres. Le choix est retenu.
+- **La fiche d'un programme** (clic sur son nom, dans les deux onglets) réunit huit valeurs :
+  téléchargement, envoi, RAM, VRAM, processeur, carte graphique, disque et consommation en watts.
+  Dessous : la courbe de la mémoire, du débit, du processeur ou des watts sur 1 h, 24 h ou 7 jours,
+  l'emplacement du programme, sa limite de débit, son seuil d'alerte et l'énergie estimée.
+- **Les watts sont une estimation**, signalée par « ≈ ». La part de la carte graphique vient de la
+  puissance que la carte mesure elle-même (cartes NVIDIA), répartie entre les programmes selon
+  l'usage qu'ils en font. La part du processeur est calculée : sa puissance à pleine charge (65 W
+  au départ, à régler dans la roue dentée) multipliée par la part du processeur que le programme
+  utilise. L'écran, les disques et le reste du PC ne sont pas comptés. Si le capteur de la carte
+  est illisible, la fiche le dit et ne compte que le processeur.
+- **Le bandeau** : une petite barre toujours visible, au-dessus de la barre des tâches. Le petit
+  bouton « + au-dessus d'une barre », qui apparaît au survol d'une ligne, d'une carte, ou dans la
+  fiche, y envoie la valeur (il devient bleu) ; un second clic la retire. Douze valeurs au plus.
+  Le bandeau se glisse où l'on veut et retient sa place ; double-clic ou clic droit ouvre Goulot ;
+  sa croix le masque. Pour le réafficher : clic droit sur l'icône près de l'horloge, « Afficher le
+  bandeau », ou la roue dentée (« Remettre à sa place » le ramène s'il est sorti de l'écran).
+- Les débits ne sont comptés que lorsque quelqu'un les regarde : la fenêtre ouverte, ou un débit
+  dans le bandeau affiché. La courbe « Débit » d'une fiche a donc des creux le reste du temps.
 
 ## Bon à savoir
 
@@ -86,16 +113,22 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
     impose. Il n'a pas de fenêtre et s'arrête dès que la fenêtre de Goulot est quittée.
 - Ils se parlent par un canal interne au PC (un « tuyau nommé » de Windows), fermé aux autres
   ordinateurs et aux autres comptes du PC (administrateurs exceptés). Chacun vérifie que l'autre est bien le même `goulot.exe`.
-  La fenêtre ne peut adresser au moteur que onze demandes, toutes vérifiées avant d'être appliquées :
+  La fenêtre ne peut adresser au moteur que dix-sept demandes, toutes vérifiées avant d'être appliquées :
   un défaut dans la fenêtre ne donne donc pas les droits administrateur.
 - Pour l'onglet Mémoire, le moteur lit la liste des processus, leurs compteurs de mémoire et de
   processeur, et le compteur de Windows pour la carte graphique. Il ne lit le contenu d'aucun
   programme et n'en modifie aucun. « Ouvrir le dossier » lance l'Explorateur depuis la fenêtre,
   donc sans droits administrateur, vers un emplacement donné par le moteur.
+- Pour les watts de la carte graphique, le moteur charge `nvml.dll`, la bibliothèque du pilote
+  NVIDIA, par son chemin complet dans le dossier système de Windows (`System32`), que seul un
+  administrateur peut modifier. Aucun pilote supplémentaire n'est installé. Sans cette
+  bibliothèque, Goulot s'en passe.
+- Le bandeau est une seconde fenêtre du même `goulot.exe`, sans droits administrateur elle non
+  plus. Elle ne peut que lire ses valeurs, se déplacer, se masquer et ouvrir Goulot.
 - Limite à connaître : un programme malveillant déjà en route sous votre compte pourrait se faire
-  passer pour la fenêtre. Il n'obtiendrait rien de plus que ces onze demandes (poser ou retirer des
-  limites de débit et des seuils d'alerte, régler le lancement avec Windows, lire les débits et la
-  mémoire des programmes).
+  passer pour la fenêtre. Il n'obtiendrait rien de plus que ces dix-sept demandes (poser ou retirer des
+  limites de débit et des seuils d'alerte, régler le lancement avec Windows, le bandeau et
+  l'épingle, lire les débits, la mémoire et l'activité des programmes).
 - Dans `C:\Program Files\`, seul un administrateur peut remplacer les fichiers de Goulot et ses
   réglages : c'est pourquoi ce dossier est conseillé. Les données de la fenêtre, elles, sont dans
   votre profil (le composant WebView2 refuse de travailler dans `Program Files`).
