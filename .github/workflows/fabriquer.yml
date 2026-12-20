@@ -96,6 +96,55 @@ jobs:
           Get-Content demarrage.txt -Encoding utf8
           if ($essai.ExitCode -ne 0) { throw "la tâche de lancement n'a pas pu être créée puis retirée" }
 
+      - name: Séparation des droits (un Goulot sans droits administrateur commande le moteur)
+        timeout-minutes: 10
+        run: |
+          $exe = "$PWD\paquet\Goulot\goulot.exe"
+          $moteur = Start-Process -FilePath $exe -ArgumentList "--moteur" -PassThru
+          Start-Sleep -Seconds 3
+          if ($moteur.HasExited) { throw "le moteur s'est arrêté tout seul (code $($moteur.ExitCode))" }
+
+          # 1. Un autre programme que goulot.exe (ici PowerShell) se présente : il est éconduit.
+          $reponse = $null
+          try {
+            $intrus = New-Object System.IO.Pipes.NamedPipeClientStream(".", "Albatapp.Goulot", [System.IO.Pipes.PipeDirection]::InOut)
+            $intrus.Connect(3000)
+            $ecriture = New-Object System.IO.StreamWriter($intrus)
+            $ecriture.WriteLine('{"demande":"etat"}')
+            $ecriture.Flush()
+            $reponse = (New-Object System.IO.StreamReader($intrus)).ReadLine()
+            $intrus.Dispose()
+          } catch { "intrus : $($_.Exception.Message)" }
+          if ($reponse) { throw "le moteur a répondu à un autre programme que Goulot : $reponse" }
+          "un autre programme que Goulot n'obtient aucune réponse du moteur"
+          if ($moteur.HasExited) { throw "le moteur s'est arrêté après le passage de l'intrus" }
+
+          # 2. goulot.exe lancé avec un jeton restreint (sans droits administrateur) pose une limite.
+          Remove-Item liaison.txt -ErrorAction SilentlyContinue
+          runas /trustlevel:0x20000 "$exe --essai-liaison curl.exe 200 22 $PWD\liaison.txt"
+          Start-Sleep -Seconds 4
+          $bride = [double](& curl.exe -s -o NUL -w "%{speed_download}" --max-time 12 $env:GROS_FICHIER)
+          "Limite de 200 Ko/s posée par le Goulot sans droits : $bride octets/s"
+          $attente = 0
+          while (-not (Test-Path liaison.txt) -and $attente -lt 60) { Start-Sleep -Seconds 1; $attente++ }
+          if (-not (Test-Path liaison.txt)) { throw "le Goulot sans droits n'a rien rapporté" }
+          $rapport = Get-Content liaison.txt -Encoding utf8
+          $rapport
+          if (-not ($rapport -like "*droits administrateur : false*")) { throw "le Goulot d'essai avait les droits administrateur : l'essai ne prouve rien" }
+          if ($rapport -like "*ECHEC*") { throw "la liaison avec le moteur a échoué" }
+          if (-not ($rapport -like "*sur curl.exe : Ok*")) { throw "la limite n'a pas été acceptée par le moteur" }
+          if ($bride -lt 120000 -or $bride -gt 240000) { throw "débit bridé hors de la fourchette attendue" }
+
+          # 3. Son client parti, le moteur s'arrête de lui-même et rend tout le débit.
+          if (-not $moteur.WaitForExit(15000)) {
+            Stop-Process -Id $moteur.Id -Force
+            throw "le moteur ne s'est pas arrêté avec son client"
+          }
+          $apres = [double](& curl.exe -s -o NUL -w "%{speed_download}" --max-time 6 $env:GROS_FICHIER)
+          "Après le départ du client : $apres octets/s"
+          if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt du moteur" }
+          exit 0
+
       - name: La vraie fenêtre, pendant un téléchargement limité à 2 Mo/s (capture d'écran)
         run: |
           # Réglages d'essai : curl.exe limité à 2 Mo/s, pour voir la limite agir dans la fenêtre.
@@ -127,6 +176,8 @@ jobs:
           Stop-Process -Id $goulot.Id -Force
           Stop-Process -Id $reception.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
+          # La fenêtre arrêtée, le moteur (administrateur) ne doit pas rester seul.
+          if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
           $apres = [double](& curl.exe -s -o NUL -w "%{speed_download}" --max-time 5 $env:GROS_FICHIER)
           "Après l'arrêt brutal : $apres octets/s"
           if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt de Goulot" }

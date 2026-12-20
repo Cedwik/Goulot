@@ -1,6 +1,7 @@
-//! « Lancer Goulot avec Windows » : une tâche planifiée à l'ouverture de
-//! session, avec les droits administrateur (une simple entrée de démarrage
-//! ferait apparaître la demande de droits à chaque allumage).
+//! « Lancer Goulot avec Windows » : deux tâches planifiées à l'ouverture de
+//! session. L'une lance le moteur avec les droits administrateur (une simple
+//! entrée de démarrage ferait apparaître la demande de droits à chaque
+//! allumage), l'autre lance la fenêtre, rangée près de l'horloge, sans droits.
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -8,7 +9,10 @@ use std::process::{Command, Stdio};
 
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
+/// La fenêtre, sans droits.
 const TACHE: &str = "Goulot";
+/// Le moteur, administrateur.
+const TACHE_MOTEUR: &str = "Goulot moteur";
 const SANS_FENETRE: u32 = 0x0800_0000;
 
 /// Chemin complet de l'outil de Windows : on ne se fie pas à la variable PATH,
@@ -35,18 +39,38 @@ fn lancer(arguments: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+fn existe(tache: &str) -> bool {
+    lancer(&["/Query", "/TN", tache])
+}
+
 pub fn actif() -> bool {
-    lancer(&["/Query", "/TN", TACHE])
+    existe(TACHE) && existe(TACHE_MOTEUR)
+}
+
+/// Une version d'avant la 1.1 a posé sa tâche : elle ouvrait la fenêtre en administrateur.
+pub fn ancienne() -> bool {
+    existe(TACHE) && !existe(TACHE_MOTEUR)
+}
+
+/// Lance le moteur par sa tâche planifiée, donc sans demande de droits.
+/// `false` : la tâche n'existe pas (lancement avec Windows non activé).
+pub fn lancer_moteur() -> bool {
+    // « /I » : tout de suite, même sur batterie.
+    lancer(&["/Run", "/I", "/TN", TACHE_MOTEUR])
 }
 
 pub fn regler(actif: bool) -> Result<(), String> {
     let reussi = if actif {
         let programme = std::env::current_exe().map_err(|_| "Chemin de Goulot introuvable.".to_string())?;
-        // Lancé réduit : seule l'icône près de l'horloge apparaît.
-        let commande = format!("\"{}\" --reduit", programme.display());
-        lancer(&["/Create", "/TN", TACHE, "/TR", &commande, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
+        let moteur = format!("\"{}\" --moteur", programme.display());
+        // Lancée réduite : seule l'icône près de l'horloge apparaît.
+        let fenetre = format!("\"{}\" --reduit", programme.display());
+        lancer(&["/Create", "/TN", TACHE_MOTEUR, "/TR", &moteur, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
+            && lancer(&["/Create", "/TN", TACHE, "/TR", &fenetre, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])
     } else {
-        lancer(&["/Delete", "/TN", TACHE, "/F"])
+        lancer(&["/Delete", "/TN", TACHE, "/F"]);
+        lancer(&["/Delete", "/TN", TACHE_MOTEUR, "/F"]);
+        !existe(TACHE) && !existe(TACHE_MOTEUR)
     };
     if reussi {
         Ok(())

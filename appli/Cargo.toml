@@ -1,6 +1,6 @@
 [package]
 name = "goulot"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2021"
 description = "Limite le débit de téléchargement, application par application (Windows 11)"
 publish = false
@@ -20,7 +20,11 @@ windows-sys = { version = "=0.59.0", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Shell",

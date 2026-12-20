@@ -1,6 +1,6 @@
 // Prépare la partie Tauri (pages de l'interface, icône) et inscrit dans
-// goulot.exe la demande de droits administrateur : le pilote réseau WinDivert
-// refuse de fonctionner sans eux.
+// goulot.exe son manifeste. Il ne demande aucun droit : la fenêtre tourne sans
+// droits administrateur, et lance elle-même le moteur avec ces droits.
 fn main() {
     println!("cargo:rerun-if-env-changed=GOULOT_CONSTRUCTION");
     println!("cargo:rerun-if-env-changed=GOULOT_DATE");

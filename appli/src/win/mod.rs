@@ -1,37 +1,45 @@
-//! Partie Windows de Goulot : démarrage, fenêtre (Tauri), icône près de
-//! l'horloge, et les demandes que l'interface adresse au moteur.
+//! Partie Windows de Goulot. Le même `goulot.exe` joue deux rôles :
 //!
-//! L'interface n'est qu'un affichage : chaque demande est vérifiée ici avant
-//! d'être appliquée.
+//! - lancé normalement, il est la **fenêtre** (Tauri) et l'icône près de
+//!   l'horloge, sans aucun droit particulier ;
+//! - lancé avec `--moteur`, il est le **moteur** (voir `serveur.rs`), seul à
+//!   tourner en administrateur.
+//!
+//! La fenêtre transmet ses demandes au moteur par un canal local (`tuyau.rs`) ;
+//! le moteur les vérifie toutes avant de les appliquer.
 
 mod demarrage;
 mod divert;
 mod icones;
 mod moteur;
 mod ports;
+mod serveur;
+mod tuyau;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use goulot_coeur::debits::{self, Cumuls, Ligne};
-use goulot_coeur::reglages::{self, Limite, Reglages};
-use goulot_coeur::base64;
-use serde_json::{json, Value};
+use goulot_coeur::liaison::{self, Demande};
+use goulot_coeur::reglages;
+use serde_json::Value;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
+use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK, SW_HIDE};
 
 use divert::Divert;
 use moteur::Moteur;
+use tuyau::Canal;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FENETRE: &str = "principale";
-/// Nom réservé, dans les demandes de l'interface, à la limite du PC entier.
+/// Nom réservé, dans les demandes de la fenêtre, à la limite du PC entier.
 const PC: &str = "*";
 
 /// Texte → UTF-16 terminé par zéro, la forme attendue par Windows.
@@ -50,58 +58,67 @@ fn boite(message: &str) {
     }
 }
 
-struct Interne {
-    moteur: Moteur,
-    reglages: Reglages,
-    chemin: PathBuf,
-    /// Dernière erreur du pilote, affichée en haut de la fenêtre.
-    erreur: Option<String>,
-    lance_avec_windows: bool,
-    /// Compteurs du dernier calcul des débits, et les lignes obtenues.
-    avant: Option<(Cumuls, Instant)>,
-    lignes: Vec<Ligne>,
-    /// Icônes déjà lues (`None` : ce programme n'en a pas).
-    icones: HashMap<String, Option<String>>,
-}
+/// Le canal vers le moteur. `None` : le moteur s'est arrêté.
+struct Lien(Mutex<Option<Canal>>);
 
-struct Partage(Mutex<Interne>);
-
-impl Partage {
-    fn verrou(&self) -> MutexGuard<'_, Interne> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+impl Lien {
+    /// Envoie une demande au moteur et attend sa réponse.
+    fn demander(&self, demande: Demande) -> Result<Value, String> {
+        let mut canal = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let reponse = canal.as_mut().and_then(|canal| {
+            canal.ecrire(&demande.ecrire()).ok()?;
+            canal.lire(liaison::REPONSE_MAX).ok()?
+        });
+        match reponse {
+            Some(ligne) => liaison::lire_reponse(&ligne),
+            None => {
+                *canal = None;
+                Err("Le moteur de Goulot s'est arrêté. Quittez Goulot (clic droit sur son icône près de \
+                     l'horloge), puis relancez-le."
+                    .to_string())
+            }
+        }
     }
 }
 
-impl Interne {
-    /// Enregistre les réglages et les met en place dans le moteur.
-    fn appliquer(&mut self) {
-        enregistrer(&self.chemin, &self.reglages);
-        self.erreur = self
-            .moteur
-            .appliquer(&self.reglages.en_service(), self.reglages.pc_en_service())
-            .err();
-    }
+/// Lance le moteur en demandant les droits administrateur à Windows.
+/// `false` : la demande a été refusée.
+fn lancer_moteur_avec_droits() -> bool {
+    let Ok(programme) = std::env::current_exe() else { return false };
+    let programme: Vec<u16> = programme.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let resultat = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            large("runas").as_ptr(),
+            programme.as_ptr(),
+            large("--moteur").as_ptr(),
+            std::ptr::null(),
+            SW_HIDE,
+        )
+    };
+    // Convention de Windows : au-dessus de 32, le lancement a réussi.
+    resultat as usize > 32
 }
 
-fn lire_reglages(chemin: &Path) -> Reglages {
-    let correct = std::fs::metadata(chemin)
-        .map(|m| m.is_file() && m.len() <= reglages::TAILLE_MAX_FICHIER)
-        .unwrap_or(false);
-    if !correct {
-        return Reglages::default();
+/// Joint le moteur ; s'il ne tourne pas, le lance. `patient` : à l'ouverture de
+/// session, Windows lance le moteur de son côté, on lui laisse le temps d'arriver.
+fn joindre(patient: bool) -> Result<Canal, String> {
+    if let Ok(canal) = tuyau::joindre_pendant(Duration::from_secs(if patient { 10 } else { 0 })) {
+        return Ok(canal);
     }
-    std::fs::read_to_string(chemin)
-        .ok()
-        .and_then(|texte| Reglages::lire(&texte).ok())
-        .unwrap_or_default()
-}
-
-fn enregistrer(chemin: &Path, reglages: &Reglages) {
-    // Fichier provisoire puis renommage : jamais de fichier à moitié écrit.
-    let provisoire = chemin.with_extension("tmp");
-    if std::fs::write(&provisoire, reglages.ecrire()).is_ok() {
-        let _ = std::fs::rename(&provisoire, chemin);
+    // Par sa tâche planifiée si « Lancer Goulot avec Windows » est activé (aucune
+    // demande de droits), sinon en passant par la demande de droits de Windows.
+    if !demarrage::lancer_moteur() && !lancer_moteur_avec_droits() {
+        return Err("Goulot a besoin des droits administrateur pour son moteur : le pilote réseau qui \
+                    retient les paquets l'impose. Relancez Goulot et acceptez la demande de Windows."
+            .to_string());
     }
+    tuyau::joindre_pendant(Duration::from_secs(15)).map_err(|erreur| {
+        format!(
+            "Le moteur de Goulot n'a pas pu être joint. Vérifiez que goulot.exe, WinDivert.dll et \
+             WinDivert64.sys sont dans le même dossier, puis relancez Goulot.\n\nDétail : {erreur}"
+        )
+    })
 }
 
 fn deja_lance() -> bool {
@@ -112,140 +129,44 @@ fn deja_lance() -> bool {
     }
 }
 
-// ---------- les demandes de l'interface ----------
+// ---------- les demandes de la page ----------
 
-/// Tout ce que la fenêtre affiche, recalculé à chaque appel (une fois par seconde).
+// Chaque demande part telle quelle au moteur, qui la vérifie et l'applique.
+
+/// Tout ce que la fenêtre affiche (une fois par seconde).
 #[tauri::command(async)]
-fn etat(partage: State<'_, Partage>) -> Value {
-    let mut garde = partage.verrou();
-    let i = &mut *garde;
-    let maintenant = Instant::now();
-    let limites: BTreeMap<String, (u64, bool)> =
-        i.reglages.limites.iter().map(|(nom, l)| (nom.clone(), (l.ko, l.en_service))).collect();
-    let ecoule = i.avant.as_ref().map(|(_, instant)| maintenant.duration_since(*instant));
-    // Deux appels rapprochés (après un clic) : les débits du dernier calcul restent valables.
-    if ecoule.is_none_or(|duree| duree >= Duration::from_millis(500)) {
-        let cumuls = i.moteur.cumuls();
-        let connectees = i.moteur.applications();
-        let mesures: HashMap<String, u64> = limites
-            .iter()
-            .filter(|(_, (_, en_service))| *en_service)
-            .map(|(nom, _)| (nom.clone(), i.moteur.mesure(nom)))
-            .collect();
-        i.lignes = match &i.avant {
-            Some((anciens, instant)) => debits::lignes(
-                anciens,
-                &cumuls,
-                maintenant.duration_since(*instant).as_secs_f64(),
-                &connectees,
-                &limites,
-                &mesures,
-            ),
-            None => debits::lignes(&cumuls, &cumuls, 1.0, &connectees, &limites, &mesures),
-        };
-        i.avant = Some((cumuls, maintenant));
-    }
-    let lignes: Vec<Value> = i
-        .lignes
-        .iter()
-        .map(|l| {
-            // La limite affichée est toujours celle du moment, même entre deux calculs.
-            let limite = limites.get(&l.nom);
-            json!({
-                "nom": l.nom,
-                "recu": l.recu,
-                "envoye": l.envoye,
-                "ko": limite.map(|(ko, _)| *ko),
-                "en_service": limite.is_some_and(|(_, en_service)| *en_service),
-            })
-        })
-        .collect();
-    json!({
-        "version": VERSION,
-        "construction": option_env!("GOULOT_CONSTRUCTION").unwrap_or(""),
-        "date": option_env!("GOULOT_DATE").unwrap_or(""),
-        "erreur": i.erreur,
-        "en_mbit": i.reglages.en_mbit,
-        "demarrage": i.lance_avec_windows,
-        "pc": i.reglages.tout_le_pc.map(|l| json!({ "ko": l.ko, "en_service": l.en_service })),
-        "lignes": lignes,
-    })
+fn etat(lien: State<'_, Lien>) -> Result<Value, String> {
+    lien.demander(Demande::Etat)
 }
 
 /// Pose (`ko`) ou retire (`null`) la limite d'un programme, ou du PC entier.
 #[tauri::command(async)]
-fn limiter(partage: State<'_, Partage>, nom: String, ko: Option<u64>) -> Result<(), String> {
-    let refus = || "Débit refusé : il doit être compris entre 10 Ko/s et 1 000 Mo/s.".to_string();
-    let mut i = partage.verrou();
-    if nom == PC {
-        i.reglages.tout_le_pc = match ko {
-            Some(ko) if reglages::debit_valide(ko) => Some(Limite { ko, en_service: true }),
-            Some(_) => return Err(refus()),
-            None => None,
-        };
-    } else {
-        let nom = reglages::normaliser(&nom).ok_or("Nom de programme refusé.")?;
-        if !i.reglages.poser(&nom, ko) {
-            return Err(if ko.is_some_and(reglages::debit_valide) {
-                "Trop de limites : retirez-en une avant d'en ajouter.".to_string()
-            } else {
-                refus()
-            });
-        }
-    }
-    i.appliquer();
-    Ok(())
+fn limiter(lien: State<'_, Lien>, nom: String, ko: Option<u64>) -> Result<(), String> {
+    lien.demander(Demande::Limiter { nom, ko }).map(drop)
 }
 
 /// Met une limite en service ou en pause, sans la perdre.
 #[tauri::command(async)]
-fn activer(partage: State<'_, Partage>, nom: String, actif: bool) -> Result<(), String> {
-    let mut i = partage.verrou();
-    let limite = if nom == PC {
-        i.reglages.tout_le_pc.as_mut()
-    } else {
-        let nom = reglages::normaliser(&nom).ok_or("Nom de programme refusé.")?;
-        i.reglages.limites.get_mut(&nom)
-    };
-    limite.ok_or("Aucune limite à mettre en service.")?.en_service = actif;
-    i.appliquer();
-    Ok(())
+fn activer(lien: State<'_, Lien>, nom: String, actif: bool) -> Result<(), String> {
+    lien.demander(Demande::Activer { nom, actif }).map(drop)
 }
 
 /// Choisit l'unité d'affichage : Mbit/s (`true`) ou Mo/s.
 #[tauri::command(async)]
-fn unite(partage: State<'_, Partage>, mbit: bool) {
-    let mut i = partage.verrou();
-    i.reglages.en_mbit = mbit;
-    enregistrer(&i.chemin, &i.reglages);
+fn unite(lien: State<'_, Lien>, mbit: bool) -> Result<(), String> {
+    lien.demander(Demande::Unite { mbit }).map(drop)
 }
 
 /// Active ou retire le lancement de Goulot à l'ouverture de session.
 #[tauri::command(rename = "demarrage", async)]
-fn lancement(partage: State<'_, Partage>, actif: bool) -> Result<(), String> {
-    let resultat = demarrage::regler(actif);
-    partage.verrou().lance_avec_windows = demarrage::actif();
-    resultat
+fn lancement(lien: State<'_, Lien>, actif: bool) -> Result<(), String> {
+    lien.demander(Demande::Demarrage { actif }).map(drop)
 }
 
 /// Icône d'un programme connecté : 32 × 32 points en base64, ou rien.
 #[tauri::command(async)]
-fn icone(partage: State<'_, Partage>, nom: String) -> Option<String> {
-    let nom = reglages::normaliser(&nom)?;
-    let chemin = {
-        let i = partage.verrou();
-        if let Some(connue) = i.icones.get(&nom) {
-            return connue.clone();
-        }
-        // Le chemin vient du moteur (programmes réellement en route), jamais de l'interface.
-        i.moteur.chemin(&nom)?
-    };
-    let image = icones::extraire(&chemin).map(|points| base64::coder(&points));
-    let mut i = partage.verrou();
-    if i.icones.len() < 500 {
-        i.icones.insert(nom, image.clone());
-    }
-    image
+fn icone(lien: State<'_, Lien>, nom: String) -> Option<String> {
+    lien.demander(Demande::Icone { nom }).ok()?.as_str().map(str::to_string)
 }
 
 /// Boutons de la barre de titre, que l'interface dessine elle-même.
@@ -267,13 +188,7 @@ fn fenetre(app: AppHandle, fenetre: WebviewWindow, action: String) {
 
 /// Montre la fenêtre et met le comptage des débits en route.
 fn montrer(app: &AppHandle) {
-    {
-        let partage = app.state::<Partage>();
-        let mut i = partage.verrou();
-        if let Err(message) = i.moteur.surveiller(true) {
-            i.erreur = Some(message);
-        }
-    }
+    let _ = app.state::<Lien>().demander(Demande::Surveiller { actif: true });
     if let Some(f) = fenetre_de(app) {
         let _ = f.unminimize();
         let _ = f.show();
@@ -286,11 +201,7 @@ fn masquer(app: &AppHandle) {
     if let Some(f) = fenetre_de(app) {
         let _ = f.hide();
     }
-    let partage = app.state::<Partage>();
-    let mut i = partage.verrou();
-    let _ = i.moteur.surveiller(false);
-    i.avant = None;
-    i.lignes.clear();
+    let _ = app.state::<Lien>().demander(Demande::Surveiller { actif: false });
 }
 
 fn fenetre_de(app: &AppHandle) -> Option<WebviewWindow> {
@@ -327,11 +238,8 @@ fn installer(app: &mut tauri::App, reduit: bool) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, evenement| match evenement.id().as_ref() {
             "ouvrir" => montrer(app),
-            "quitter" => {
-                // Rend tout le débit avant de partir : paquets relâchés, pilote fermé.
-                app.state::<Partage>().verrou().moteur.fermer();
-                app.exit(0);
-            }
+            // Le moteur s'arrête avec la fenêtre et rend alors tout le débit.
+            "quitter" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|icone, evenement| {
@@ -355,9 +263,18 @@ fn installer(app: &mut tauri::App, reduit: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+fn journal(dossier: &Path) -> PathBuf {
+    let profil = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("be.albatapp.goulot"));
+    match profil {
+        Some(profil) if unsafe { IsUserAnAdmin() } == 0 => profil,
+        _ => dossier.to_path_buf(),
+    }
+    .join("goulot-erreur.txt")
+}
+
 pub fn principal() {
-    // Goulot tourne en administrateur : on ne laisse pas l'environnement hérité
-    // changer le navigateur intégré (autre exécutable, options, dossier de données).
+    // On ne laisse pas l'environnement hérité changer le navigateur intégré
+    // (autre exécutable, options, dossier de données).
     for variable in [
         "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -373,47 +290,39 @@ pub fn principal() {
     else {
         return;
     };
-    // Une panne imprévue laisse une trace lisible à côté de goulot.exe, au lieu de disparaître sans un mot.
-    let journal = dossier.join("goulot-erreur.txt");
+    // Une panne imprévue laisse une trace lisible, au lieu de disparaître sans un mot :
+    // à côté de goulot.exe pour le moteur, dans le profil pour la fenêtre, qui n'a
+    // pas le droit d'écrire dans « Program Files ».
+    let journal = journal(&dossier);
     std::panic::set_hook(Box::new(move |panne| {
+        if let Some(parent) = journal.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let _ = std::fs::write(&journal, format!("Goulot {VERSION} s'est arrêté sur une erreur :\r\n{panne}\r\n"));
     }));
     let arguments: Vec<String> = std::env::args().collect();
     match arguments.get(1).map(String::as_str) {
+        Some("--moteur") => return serveur::principal(&dossier),
         Some("--essai") => std::process::exit(essai(&dossier, &arguments[2..])),
         Some("--essai-demarrage") => std::process::exit(essai_demarrage(&arguments[2..])),
+        Some("--essai-liaison") => std::process::exit(essai_liaison(&arguments[2..])),
         _ => {}
     }
     if deja_lance() {
         boite("Goulot est déjà lancé : son icône est près de l'horloge.");
         return;
     }
-    let divert = match Divert::charger(&dossier) {
-        Ok(d) => d,
+    let reduit = arguments.iter().any(|a| a == "--reduit");
+    let canal = match joindre(reduit) {
+        Ok(canal) => canal,
         Err(message) => {
             boite(&message);
             return;
         }
     };
-    let chemin = dossier.join("reglages.json");
-    let mut interne = Interne {
-        moteur: Moteur::nouveau(divert),
-        reglages: lire_reglages(&chemin),
-        chemin,
-        erreur: None,
-        lance_avec_windows: demarrage::actif(),
-        avant: None,
-        lignes: Vec::new(),
-        icones: HashMap::new(),
-    };
-    interne.erreur = interne
-        .moteur
-        .appliquer(&interne.reglages.en_service(), interne.reglages.pc_en_service())
-        .err();
 
-    let reduit = arguments.iter().any(|a| a == "--reduit");
     let resultat = tauri::Builder::default()
-        .manage(Partage(Mutex::new(interne)))
+        .manage(Lien(Mutex::new(Some(canal))))
         .invoke_handler(tauri::generate_handler![etat, limiter, activer, unite, lancement, icone, fenetre])
         .setup(move |app| {
             installer(app, reduit)?;
@@ -501,4 +410,37 @@ fn essai_demarrage(arguments: &[String]) -> i32 {
     );
     let _ = std::fs::write(rapport, texte);
     if creation.is_ok() && presente && retrait.is_ok() && absente { 0 } else { 1 }
+}
+
+/// `goulot.exe --essai-liaison <programme.exe> <Ko/s> <secondes> <rapport.txt>`
+/// Se présente au moteur déjà lancé, comme le fait la fenêtre, lui demande de
+/// limiter le programme pendant la durée donnée, puis retire la limite.
+/// Lancé sans droits administrateur, il prouve que la fenêtre n'en a pas besoin.
+fn essai_liaison(arguments: &[String]) -> i32 {
+    let [nom, ko, secondes, rapport] = arguments else { return 2 };
+    let (Ok(ko), Ok(secondes)) = (ko.parse::<u64>(), secondes.parse::<u64>()) else { return 2 };
+    let administrateur = unsafe { IsUserAnAdmin() } != 0;
+    let mut lignes = vec![format!("Goulot {VERSION} : essai de la liaison, droits administrateur : {administrateur}")];
+    let reussi = match tuyau::joindre() {
+        Err(erreur) => {
+            lignes.push(format!("ECHEC : moteur injoignable ({erreur})"));
+            false
+        }
+        Ok(canal) => {
+            let lien = Lien(Mutex::new(Some(canal)));
+            let version = lien.demander(Demande::Etat).map(|etat| etat["version"].to_string());
+            lignes.push(format!("état reçu du moteur : {version:?}"));
+            let refus = lien.demander(Demande::Limiter { nom: nom.clone(), ko: Some(1) });
+            lignes.push(format!("débit de 1 Ko/s : {refus:?}"));
+            let pose = lien.demander(Demande::Limiter { nom: nom.clone(), ko: Some(ko) });
+            lignes.push(format!("limite de {ko} Ko/s sur {nom} : {pose:?}"));
+            std::thread::sleep(Duration::from_secs(secondes.min(600)));
+            let retrait = lien.demander(Demande::Limiter { nom: nom.clone(), ko: None });
+            lignes.push(format!("limite retirée : {retrait:?}"));
+            version.is_ok() && refus.is_err() && pose.is_ok() && retrait.is_ok()
+        }
+    };
+    lignes.push(format!("résultat : {}", if reussi { "réussi" } else { "ECHEC" }));
+    let _ = std::fs::write(rapport, lignes.join("\r\n"));
+    if reussi { 0 } else { 1 }
 }

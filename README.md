@@ -8,7 +8,8 @@ un programme précis (Steam, un navigateur, LM Studio…) ou le PC entier.
 1. Quitter l'ancienne version de Goulot si elle tourne (icône près de l'horloge, « Quitter Goulot »).
 2. Dézipper `Goulot-x.y.z.zip` et déplacer le dossier `Goulot` dans `C:\Program Files\`
    (conseillé, voir « Sécurité »).
-3. Lancer `goulot.exe` et accepter la demande de droits administrateur.
+3. Lancer `goulot.exe` et accepter la demande de droits administrateur : elle concerne le seul
+   moteur de Goulot, pas sa fenêtre (voir « Sécurité »).
 
 Les fichiers `goulot.exe`, `WinDivert.dll` et `WinDivert64.sys` doivent rester ensemble.
 Goulot crée à côté d'eux `reglages.json` (vos limites). Les fichiers de sa fenêtre vont dans votre
@@ -42,8 +43,9 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 - Tant que la fenêtre est ouverte, Goulot reçoit une copie de chaque paquet pour compter les octets ;
   il n'en garde rien. Fenêtre rangée, le comptage s'arrête.
 - Seul le téléchargement est limité, pas l'envoi. Les échanges internes au PC ne sont pas touchés.
-- Lancement avec Windows : une tâche planifiée « Goulot » est créée. Sur un portable, Windows ne la
-  démarre que sur secteur.
+- Lancement avec Windows : deux tâches planifiées sont créées, « Goulot » (la fenêtre, rangée près
+  de l'horloge) et « Goulot moteur ». Tant qu'elles existent, Goulot se lance sans demande de droits.
+  Sur un portable, Windows ne les démarre à l'ouverture de session que sur secteur.
 - Une valeur hors du curseur peut être écrite à la main dans `reglages.json` (en Ko/s, de 10 à
   1 000 000), Goulot fermé.
 
@@ -56,12 +58,21 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
   Avant de le charger, Goulot vérifie l'empreinte SHA-256 des deux fichiers ; s'ils ont été
   modifiés, il refuse de démarrer. Ils restent verrouillés tant que Goulot tourne.
 - La fenêtre est une page embarquée dans `goulot.exe`, affichée par le composant WebView2 de
-  Windows. Elle ne charge rien d'internet, ne peut exécuter que ses propres scripts, et ne peut
-  adresser au moteur que sept demandes, toutes vérifiées avant d'être appliquées.
-- Goulot tourne avec les droits administrateur (le pilote l'impose), fenêtre comprise.
-  Dans `C:\Program Files\`, seul un administrateur peut remplacer ses fichiers et ses réglages :
-  c'est pourquoi ce dossier est conseillé. Les données de la fenêtre, elles, sont dans votre profil
-  (le composant WebView2 refuse de travailler dans `Program Files`).
+  Windows. Elle ne charge rien d'internet et ne peut exécuter que ses propres scripts.
+- Depuis la version 1.1, `goulot.exe` tourne en deux exemplaires séparés :
+  - **la fenêtre** (et l'icône près de l'horloge), sans aucun droit administrateur ;
+  - **le moteur** (`goulot.exe --moteur`), seul à avoir les droits administrateur que le pilote
+    impose. Il n'a pas de fenêtre et s'arrête dès que la fenêtre de Goulot est quittée.
+- Ils se parlent par un canal interne au PC (un « tuyau nommé » de Windows), fermé aux autres
+  ordinateurs et aux autres comptes du PC (administrateurs exceptés). Chacun vérifie que l'autre est bien le même `goulot.exe`.
+  La fenêtre ne peut adresser au moteur que sept demandes, toutes vérifiées avant d'être appliquées :
+  un défaut dans la fenêtre ne donne donc pas les droits administrateur.
+- Limite à connaître : un programme malveillant déjà en route sous votre compte pourrait se faire
+  passer pour la fenêtre. Il n'obtiendrait rien de plus que ces sept demandes (poser ou retirer des
+  limites de débit, régler le lancement avec Windows).
+- Dans `C:\Program Files\`, seul un administrateur peut remplacer les fichiers de Goulot et ses
+  réglages : c'est pourquoi ce dossier est conseillé. Les données de la fenêtre, elles, sont dans
+  votre profil (le composant WebView2 refuse de travailler dans `Program Files`).
 - Certains antivirus signalent WinDivert, parce que des outils douteux s'en servent aussi.
   L'option Windows « Intégrité de la mémoire » peut le bloquer ; Goulot l'indique alors.
 
@@ -74,10 +85,12 @@ dossier et `%LOCALAPPDATA%\be.albatapp.goulot`. Le pilote se décharge à la fer
 
 - `coeur/` : Rust sans dépendance à Windows (seau à jetons, lecture des paquets, réglages, calcul
   des débits). `cargo test -p goulot-coeur`.
-- `appli/` : la partie Windows (pilote, moteur, fenêtre Tauri) et `appli/ui/`, la page de la fenêtre.
+- `appli/` : la partie Windows (pilote, moteur, canal entre le moteur et la fenêtre, fenêtre Tauri)
+  et `appli/ui/`, la page de la fenêtre.
 - `appli/essais/voir.py` : contrôle de la page dans Chrome avec un faux moteur
   (`python3 appli/essais/voir.py <dossier des captures>`).
 - `pilote/` : les deux fichiers officiels de WinDivert 2.2.2, non modifiés, et leurs empreintes.
 - GitHub fabrique `goulot.exe` à chaque envoi sur `main`, vérifie l'empreinte de WinDivert, bride pour
   de bon un téléchargement (un programme, puis le PC entier), essaie le lancement avec Windows,
-  photographie la vraie fenêtre, puis publie le zip dans « Releases ».
+  vérifie qu'un Goulot sans droits administrateur commande bien le moteur et qu'un autre programme
+  est éconduit, photographie la vraie fenêtre, puis publie le zip dans « Releases ».
