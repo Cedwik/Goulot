@@ -268,6 +268,25 @@ jobs:
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
           exit 0
 
+      - name: Le bandeau seul, Goulot rangé près de l'horloge (capture d'écran)
+        run: |
+          $goulot = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru -ArgumentList "--reduit"
+          Start-Sleep -Seconds 14
+          if ($goulot.HasExited) {
+            Get-Content paquet\Goulot\goulot-erreur.txt -Encoding utf8 -ErrorAction SilentlyContinue
+            throw "goulot.exe s'est arrêté tout seul (code $($goulot.ExitCode))"
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $ecran = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+          $dessin = [System.Drawing.Graphics]::FromImage($image)
+          $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+          $image.Save("$PWD\apercu-bandeau.png")
+          Stop-Process -Id $goulot.Id -Force
+          Start-Sleep -Seconds 3
+          if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
+          exit 0
+
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -280,7 +299,7 @@ jobs:
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
           $fichiers = @("Goulot-$version.zip")
-          foreach ($apercu in "apercu-principale.png", "apercu-memoire.png", "apercu-annonce.png") {
+          foreach ($apercu in "apercu-principale.png", "apercu-memoire.png", "apercu-annonce.png", "apercu-bandeau.png") {
             if (Test-Path $apercu) { $fichiers += $apercu }
           }
           gh release create "v$version-construction-$numero" @fichiers `
