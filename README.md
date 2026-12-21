@@ -77,6 +77,21 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 - Les débits ne sont comptés que lorsque quelqu'un les regarde : la fenêtre ouverte, ou un débit
   dans le bandeau affiché. La courbe « Débit » d'une fiche a donc des creux le reste du temps.
 
+## Un programme léger
+
+Depuis la 1.4, Goulot ne garde un navigateur intégré (WebView2, le composant qui affiche la fenêtre)
+que lorsque la fenêtre est ouverte :
+
+- **Fenêtre rangée** près de l'horloge : elle est fermée pour de bon. Il ne reste que le moteur,
+  l'icône et le bandeau, quelques dizaines de Mo en tout. La mémoire, les alertes et les limites
+  continuent d'être suivies.
+- **Fenêtre ouverte** : le navigateur intégré est chargé à ce moment-là (une seconde environ), et
+  la fenêtre reprend sa place et sa taille. Elle s'ouvre sur l'onglet Réseau.
+- **Lancé avec Windows**, Goulot démarre rangé : aucun navigateur intégré n'est chargé tant que
+  vous n'ouvrez pas la fenêtre.
+- **Le bandeau** est dessiné par Windows lui-même, sans page web.
+- Lancer `goulot.exe` alors que Goulot tourne déjà ouvre sa fenêtre.
+
 ## Si le moteur s'arrête
 
 Le moteur peut s'arrêter sans que Goulot soit quitté : mise à jour du pilote de la carte graphique,
@@ -135,8 +150,10 @@ arrêt forcé, panne. Depuis la 1.3.1 :
   NVIDIA, par son chemin complet dans le dossier système de Windows (`System32`), que seul un
   administrateur peut modifier. Aucun pilote supplémentaire n'est installé. Sans cette
   bibliothèque, Goulot s'en passe.
-- Le bandeau est une seconde fenêtre du même `goulot.exe`, sans droits administrateur elle non
-  plus. Elle ne peut que lire ses valeurs, se déplacer, se masquer et ouvrir Goulot.
+- Le bandeau est dessiné directement par Windows dans le `goulot.exe` sans droits administrateur :
+  ni page web ni navigateur intégré pour lui. Il ne fait que lire ses valeurs auprès du moteur,
+  se déplacer, se masquer et ouvrir Goulot. Relancer `goulot.exe` demande seulement au Goulot qui
+  tourne d'ouvrir sa fenêtre.
 - Limite à connaître : un programme malveillant déjà en route sous votre compte pourrait se faire
   passer pour la fenêtre. Il n'obtiendrait rien de plus que ces dix-sept demandes (poser ou retirer des
   limites de débit et des seuils d'alerte, régler le lancement avec Windows, le bandeau et

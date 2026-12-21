@@ -282,6 +282,20 @@ jobs:
           $dessin = [System.Drawing.Graphics]::FromImage($image)
           $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
           $image.Save("$PWD\apercu-bandeau.png")
+          # Rangé, Goulot ne garde aucun navigateur intégré : seuls la fenêtre sans page, le moteur et le bandeau.
+          $navigateurs = { @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like "*be.albatapp.goulot*" }) }
+          $poids = { $p = @(Get-Process goulot); "{0} processus goulot.exe, {1:N0} Mo de mémoire privée, {2:N0} Mo en tout ; {3} navigateur(s) intégré(s)" -f $p.Count, (($p | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB), (($p | Measure-Object WorkingSet64 -Sum).Sum / 1MB), (& $navigateurs).Count }
+          "Goulot rangé : $(& $poids)"
+          if ((& $navigateurs).Count -ne 0) { throw "rangé, Goulot garde un navigateur intégré" }
+          # Relancer goulot.exe ouvre la fenêtre de celui qui tourne : le navigateur intégré est chargé à ce moment-là.
+          Start-Process -FilePath paquet\Goulot\goulot.exe -Wait
+          Start-Sleep -Seconds 10
+          "Goulot ouvert : $(& $poids)"
+          if ((& $navigateurs).Count -eq 0) { throw "la fenêtre ne s'est pas ouverte à la demande" }
+          $image = New-Object System.Drawing.Bitmap $ecran.Width, $ecran.Height
+          $dessin = [System.Drawing.Graphics]::FromImage($image)
+          $dessin.CopyFromScreen($ecran.Location, [System.Drawing.Point]::Empty, $ecran.Size)
+          $image.Save("$PWD\apercu-rouverte.png")
           Stop-Process -Id $goulot.Id -Force
           Start-Sleep -Seconds 3
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
@@ -338,7 +352,7 @@ jobs:
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
           $fichiers = @("Goulot-$version.zip")
-          foreach ($apercu in "apercu-principale.png", "apercu-memoire.png", "apercu-annonce.png", "apercu-bandeau.png") {
+          foreach ($apercu in "apercu-principale.png", "apercu-memoire.png", "apercu-annonce.png", "apercu-bandeau.png", "apercu-rouverte.png") {
             if (Test-Path $apercu) { $fichiers += $apercu }
           }
           gh release create "v$version-construction-$numero" @fichiers `

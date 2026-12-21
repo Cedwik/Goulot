@@ -9,6 +9,7 @@
 //! le moteur les vérifie toutes avant de les appliquer.
 
 mod annonce;
+mod bandeau;
 mod demarrage;
 mod divert;
 mod icones;
@@ -32,7 +33,7 @@ use serde_json::Value;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -47,8 +48,6 @@ use tuyau::Canal;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FENETRE: &str = "principale";
-/// Le bandeau : petite fenêtre toujours au premier plan, avec les valeurs choisies.
-const BANDEAU: &str = "bandeau";
 const MENU_BANDEAU: &str = "bandeau";
 /// Nom réservé, dans les demandes de la fenêtre, à la limite du PC entier.
 const PC: &str = "*";
@@ -306,16 +305,11 @@ fn puissance(lien: State<'_, Lien>, watts: u64) -> Result<(), String> {
 /// Garde, ou non, la fenêtre de Goulot au premier plan, et retient ce choix.
 #[tauri::command(async)]
 fn premier_plan(app: AppHandle, lien: State<'_, Lien>, actif: bool) -> Result<(), String> {
+    app.state::<Cadre>().premier_plan.store(actif, Ordering::SeqCst);
     if let Some(f) = fenetre_de(&app) {
         let _ = f.set_always_on_top(actif);
     }
     lien.demander(Demande::PremierPlan { actif }).map(drop)
-}
-
-/// Ce que le bandeau montre : ses valeurs du moment.
-#[tauri::command(async)]
-fn bandeau(lien: State<'_, Lien>) -> Result<Value, String> {
-    lien.demander(Demande::Bandeau)
 }
 
 /// Affiche ou masque le bandeau, depuis les réglages ou depuis sa croix.
@@ -324,34 +318,10 @@ fn bandeau_visible(app: AppHandle, actif: bool) -> Result<(), String> {
     regler_bandeau(&app, actif)
 }
 
-/// Le bandeau prend la taille de son contenu, que sa page vient de mesurer.
-#[tauri::command]
-fn bandeau_taille(fenetre: WebviewWindow, largeur: f64, hauteur: f64) {
-    if fenetre.label() != BANDEAU || !largeur.is_finite() || !hauteur.is_finite() {
-        return;
-    }
-    let avant = fenetre.outer_position().ok().zip(fenetre.outer_size().ok());
-    let _ = fenetre.set_size(LogicalSize::new(largeur.clamp(60.0, 1600.0), hauteur.clamp(24.0, 200.0)));
-    // Posé dans la moitié droite de l'écran, le bandeau grandit vers la gauche :
-    // son bord droit ne bouge pas, et il ne sort pas de l'écran.
-    let (Some((place, taille)), Ok(apres), Ok(Some(ecran))) =
-        (avant, fenetre.outer_size(), fenetre.current_monitor())
-    else {
-        return;
-    };
-    let milieu = ecran.position().x + ecran.size().width as i32 / 2;
-    if apres.width != taille.width && place.x + taille.width as i32 / 2 > milieu {
-        let x = place.x + taille.width as i32 - apres.width as i32;
-        let _ = fenetre.set_position(PhysicalPosition::new(x, place.y));
-    }
-}
-
 /// Remet le bandeau à sa place de départ, au-dessus de la barre des tâches, et l'affiche.
 #[tauri::command(async)]
 fn bandeau_replacer(app: AppHandle) -> Result<(), String> {
-    if let Some(b) = app.get_webview_window(BANDEAU) {
-        placer_bandeau(&b, None);
-    }
+    bandeau::replacer();
     regler_bandeau(&app, true)
 }
 
@@ -359,10 +329,6 @@ fn bandeau_replacer(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn fenetre(app: AppHandle, fenetre: WebviewWindow, action: String) {
     match action.as_str() {
-        // Le bandeau n'a que deux gestes : le glisser, et ouvrir Goulot.
-        "ouvrir" => montrer(&app),
-        "deplacer" if fenetre.label() == BANDEAU => drop(fenetre.start_dragging()),
-        _ if fenetre.label() == BANDEAU => {}
         "reduire" => drop(fenetre.minimize()),
         "agrandir" => drop(match fenetre.is_maximized() {
             Ok(true) => fenetre.unmaximize(),
@@ -376,24 +342,92 @@ fn fenetre(app: AppHandle, fenetre: WebviewWindow, action: String) {
 
 // ---------- fenêtre et icône près de l'horloge ----------
 
-/// Montre la fenêtre et met le comptage des débits en route.
-fn montrer(app: &AppHandle) {
-    app.state::<Lien>().visible.store(true, Ordering::SeqCst);
-    let _ = app.state::<Lien>().demander(Demande::Surveiller { actif: true });
-    if let Some(f) = fenetre_de(app) {
-        let _ = f.unminimize();
-        let _ = f.show();
-        let _ = f.set_focus();
+/// Ce que la fenêtre garde d'une ouverture à l'autre, puisqu'elle est déchargée
+/// quand elle est rangée : sa place, sa taille, et l'épingle de premier plan.
+#[derive(Default)]
+struct Cadre {
+    premier_plan: AtomicBool,
+    place: Mutex<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>>,
+    /// Une seule ouverture à la fois.
+    ouverture: Mutex<()>,
+}
+
+/// Crée la fenêtre de Goulot. Les fichiers du navigateur intégré vont dans le
+/// profil de l'utilisateur (%LOCALAPPDATA%\be.albatapp.goulot), l'emplacement
+/// habituel : WebView2 refuse de travailler dans un sous-dossier de « Program Files ».
+fn creer_fenetre(app: &AppHandle, page: &str) -> Option<WebviewWindow> {
+    let cadre = app.state::<Cadre>();
+    let fenetre = WebviewWindowBuilder::new(app, FENETRE, WebviewUrl::App(page.into()))
+        .title("Goulot")
+        .inner_size(1152.0, 724.0)
+        .min_inner_size(900.0, 560.0)
+        .center()
+        .decorations(false)
+        .shadow(true)
+        .always_on_top(cadre.premier_plan.load(Ordering::SeqCst))
+        .visible(false)
+        .build();
+    match fenetre {
+        Ok(fenetre) => {
+            // Rouverte, la fenêtre reprend la place et la taille qu'elle avait.
+            if let Some((place, taille)) = *cadre.place.lock().unwrap_or_else(|e| e.into_inner()) {
+                let _ = fenetre.set_size(taille);
+                let _ = fenetre.set_position(place);
+            }
+            Some(fenetre)
+        }
+        Err(erreur) => {
+            boite(&format!(
+                "Goulot n'a pas pu ouvrir sa fenêtre : le composant « Microsoft Edge WebView2 » de Windows \
+                 a refusé de démarrer.\n\nDétail : {erreur}"
+            ));
+            None
+        }
     }
 }
 
-/// Cache la fenêtre : les limites continuent d'agir, le comptage s'arrête.
+/// Montre la fenêtre et met le comptage des débits en route. Rangée, la fenêtre
+/// n'existe plus (aucun navigateur intégré ne tourne) : elle est alors recréée.
+/// À ne pas appeler depuis le fil principal : y créer une fenêtre le bloquerait.
+fn montrer(app: &AppHandle, page: &str) {
+    let cadre = app.state::<Cadre>();
+    let _une_seule = cadre.ouverture.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(fenetre) = fenetre_de(app).or_else(|| creer_fenetre(app, page)) else { return };
+    app.state::<Lien>().visible.store(true, Ordering::SeqCst);
+    let _ = app.state::<Lien>().demander(Demande::Surveiller { actif: true });
+    let _ = fenetre.unminimize();
+    let _ = fenetre.show();
+    let _ = fenetre.set_focus();
+}
+
+/// Ouvre Goulot depuis l'icône près de l'horloge ou depuis le bandeau.
+fn ouvrir_goulot(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || montrer(&app, "index.html"));
+}
+
+/// Range la fenêtre près de l'horloge : elle est fermée pour de bon, ce qui
+/// décharge le navigateur intégré. Les limites continuent d'agir.
 fn masquer(app: &AppHandle) {
     if let Some(f) = fenetre_de(app) {
-        let _ = f.hide();
+        let _ = f.close();
+    }
+}
+
+/// La fenêtre se ferme : sa place est retenue, le comptage des débits s'arrête.
+fn fenetre_fermee(fenetre: &tauri::Window) {
+    let app = fenetre.app_handle();
+    if !fenetre.is_maximized().unwrap_or(false) && !fenetre.is_minimized().unwrap_or(false) {
+        if let (Ok(place), Ok(taille)) = (fenetre.outer_position(), fenetre.inner_size()) {
+            *app.state::<Cadre>().place.lock().unwrap_or_else(|e| e.into_inner()) = Some((place, taille));
+        }
     }
     app.state::<Lien>().visible.store(false, Ordering::SeqCst);
-    let _ = app.state::<Lien>().demander(Demande::Surveiller { actif: false });
+    let lien = app.clone();
+    // Hors du fil principal : le moteur peut mettre un instant à répondre.
+    std::thread::spawn(move || {
+        let _ = lien.state::<Lien>().demander(Demande::Surveiller { actif: false });
+    });
 }
 
 fn fenetre_de(app: &AppHandle) -> Option<WebviewWindow> {
@@ -402,9 +436,7 @@ fn fenetre_de(app: &AppHandle) -> Option<WebviewWindow> {
 
 /// Affiche ou masque le bandeau, retient ce choix et tient la case du menu à jour.
 fn regler_bandeau(app: &AppHandle, actif: bool) -> Result<(), String> {
-    if let Some(f) = app.get_webview_window(BANDEAU) {
-        let _ = if actif { f.show() } else { f.hide() };
-    }
+    bandeau::afficher(actif);
     if let Some(case) = app.try_state::<CaseBandeau>() {
         let _ = case.0.set_checked(actif);
     }
@@ -414,40 +446,12 @@ fn regler_bandeau(app: &AppHandle, actif: bool) -> Result<(), String> {
 /// La case « Afficher le bandeau » du menu de l'icône près de l'horloge.
 struct CaseBandeau(CheckMenuItem<tauri::Wry>);
 
-/// Place du bandeau quand l'utilisateur ne l'a pas encore déplacé : en bas à
-/// droite de l'écran principal, juste au-dessus de la barre des tâches.
-fn placer_bandeau(bandeau: &WebviewWindow, place: Option<(i32, i32)>) {
-    let position = place.or_else(|| {
-        let ecran = bandeau.primary_monitor().ok().flatten()?;
-        let zone = ecran.work_area();
-        let taille = bandeau.outer_size().ok()?;
-        Some((
-            zone.position.x + zone.size.width as i32 - taille.width as i32 - 14,
-            zone.position.y + zone.size.height as i32 - taille.height as i32 - 10,
-        ))
-    });
-    if let Some((x, y)) = position {
-        let _ = bandeau.set_position(PhysicalPosition::new(x, y));
-    }
-}
-
 /// Demande régulièrement au moteur ses alertes (seuil de mémoire dépassé,
 /// programme à surveiller) et les montre par une notification de Windows,
 /// que la fenêtre soit ouverte ou rangée.
 fn fil_alertes(app: AppHandle) {
-    let mut place_retenue: Option<(i32, i32)> = None;
     loop {
         std::thread::sleep(Duration::from_secs(5));
-        // Le bandeau a été glissé ailleurs : sa nouvelle place est retenue.
-        let place = app
-            .get_webview_window(BANDEAU)
-            .filter(|b| b.is_visible().unwrap_or(false))
-            .and_then(|b| b.outer_position().ok())
-            .map(|p| (p.x, p.y));
-        if let Some((x, y)) = place.filter(|p| place_retenue.is_some_and(|retenue| retenue != *p)) {
-            let _ = app.state::<Lien>().demander(Demande::BandeauPlace { x, y });
-        }
-        place_retenue = place.or(place_retenue);
         let Ok(alertes) = app.state::<Lien>().demander(Demande::Alertes) else { continue };
         for alerte in alertes.as_array().into_iter().flatten().take(5) {
             if let (Some(titre), Some(texte)) = (alerte["titre"].as_str(), alerte["texte"].as_str()) {
@@ -458,58 +462,19 @@ fn fil_alertes(app: AppHandle) {
 }
 
 fn installer(app: &mut tauri::App, reduit: bool, page: &str) -> tauri::Result<()> {
-    // Les fichiers du navigateur intégré vont dans le profil de l'utilisateur
-    // (%LOCALAPPDATA%\be.albatapp.goulot), l'emplacement habituel : WebView2
-    // refuse de travailler dans un sous-dossier de « Program Files ».
-    let fenetre = WebviewWindowBuilder::new(app, FENETRE, WebviewUrl::App(page.into()))
-        .title("Goulot")
-        .inner_size(1152.0, 724.0)
-        .min_inner_size(900.0, 560.0)
-        .center()
-        .decorations(false)
-        .shadow(true)
-        .visible(false)
-        .build();
-    if let Err(erreur) = &fenetre {
-        boite(&format!(
-            "Goulot n'a pas pu ouvrir sa fenêtre : le composant « Microsoft Edge WebView2 » de Windows \
-             a refusé de démarrer.\n\nDétail : {erreur}"
-        ));
-    }
-    fenetre?;
-
     // Réglages retenus par le moteur : premier plan, bandeau affiché, place du bandeau.
-    let (etat, bandeau) = {
+    let (etat, valeurs) = {
         let lien = app.state::<Lien>();
         (lien.demander(Demande::Etat).unwrap_or_default(), lien.demander(Demande::Bandeau).unwrap_or_default())
     };
-    let bandeau_visible = bandeau["visible"].as_bool().unwrap_or(true);
-    let place = bandeau["place"].as_array().and_then(|p| match p.as_slice() {
+    let bandeau_visible = valeurs["visible"].as_bool().unwrap_or(true);
+    let place = valeurs["place"].as_array().and_then(|p| match p.as_slice() {
         [x, y] => Some((x.as_i64()? as i32, y.as_i64()? as i32)),
         _ => None,
     });
-    if etat["premier_plan"].as_bool().unwrap_or(false) {
-        if let Some(f) = fenetre_de(app.handle()) {
-            let _ = f.set_always_on_top(true);
-        }
-    }
-    // Le bandeau : sans bordure, toujours devant, absent de la barre des tâches.
-    // Il s'ouvre sans prendre le clavier à la fenêtre en cours.
-    let fenetre_bandeau = WebviewWindowBuilder::new(app, BANDEAU, WebviewUrl::App("bandeau.html".into()))
-        .title("Goulot, bandeau")
-        .inner_size(320.0, 36.0)
-        .decorations(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .shadow(true)
-        .visible(false)
-        .build()?;
-    placer_bandeau(&fenetre_bandeau, place);
-    if bandeau_visible {
-        let _ = fenetre_bandeau.show();
-    }
+    app.state::<Cadre>().premier_plan.store(etat["premier_plan"].as_bool().unwrap_or(false), Ordering::SeqCst);
+    // Le bandeau est dessiné par Windows, dans son propre fil : pas de navigateur intégré pour lui.
+    bandeau::lancer(app.handle().clone(), bandeau_visible, place);
 
     let ouvrir = MenuItem::with_id(app, "ouvrir", "Ouvrir Goulot", true, None::<&str>)?;
     let case = CheckMenuItem::with_id(app, MENU_BANDEAU, "Afficher le bandeau", true, bandeau_visible, None::<&str>)?;
@@ -521,10 +486,9 @@ fn installer(app: &mut tauri::App, reduit: bool, page: &str) -> tauri::Result<()
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, evenement| match evenement.id().as_ref() {
-            "ouvrir" => montrer(app),
+            "ouvrir" => ouvrir_goulot(app),
             MENU_BANDEAU => {
-                let affiche = app.get_webview_window(BANDEAU).and_then(|b| b.is_visible().ok()).unwrap_or(false);
-                let _ = regler_bandeau(app, !affiche);
+                let _ = regler_bandeau(app, !bandeau::visible());
             }
             // Le moteur s'arrête avec la fenêtre et rend alors tout le débit.
             "quitter" => app.exit(0),
@@ -537,7 +501,7 @@ fn installer(app: &mut tauri::App, reduit: bool, page: &str) -> tauri::Result<()
                 ..
             } = evenement
             {
-                montrer(icone.app_handle());
+                ouvrir_goulot(icone.app_handle());
             }
         });
     if let Some(image) = app.default_window_icon() {
@@ -548,8 +512,12 @@ fn installer(app: &mut tauri::App, reduit: bool, page: &str) -> tauri::Result<()
     let alertes = app.handle().clone();
     std::thread::spawn(move || fil_alertes(alertes));
 
+    // Lancé réduit (avec Windows), Goulot n'ouvre aucune fenêtre : seuls le moteur,
+    // l'icône et le bandeau tournent, sans navigateur intégré.
     if !reduit {
-        montrer(app.handle());
+        let app = app.handle().clone();
+        let page = page.to_string();
+        std::thread::spawn(move || montrer(&app, &page));
     }
     Ok(())
 }
@@ -605,7 +573,10 @@ pub fn principal() {
         _ => {}
     }
     if deja_lance() {
-        boite("Goulot est déjà lancé : son icône est près de l'horloge.");
+        // Relancer Goulot ouvre la fenêtre de celui qui tourne déjà.
+        if !bandeau::demander_ouverture() {
+            boite("Goulot est déjà lancé : son icône est près de l'horloge.");
+        }
         return;
     }
     let reduit = arguments.iter().any(|a| a == "--reduit");
@@ -621,6 +592,7 @@ pub fn principal() {
 
     let resultat = tauri::Builder::default()
         .manage(Lien::nouveau(canal))
+        .manage(Cadre::default())
         .invoke_handler(tauri::generate_handler![
             etat,
             limiter,
@@ -636,9 +608,7 @@ pub fn principal() {
             epingler,
             puissance,
             premier_plan,
-            bandeau,
             bandeau_visible,
-            bandeau_taille,
             bandeau_replacer,
             fenetre
         ])
@@ -648,18 +618,19 @@ pub fn principal() {
         })
         .on_window_event(|fenetre, evenement| {
             // Fermer la fenêtre (Alt+F4 compris) la range près de l'horloge ; « Quitter » est dans le menu de l'icône.
-            if let WindowEvent::CloseRequested { api, .. } = evenement {
-                api.prevent_close();
-                if fenetre.label() == BANDEAU {
-                    let _ = regler_bandeau(fenetre.app_handle(), false);
-                } else {
-                    masquer(fenetre.app_handle());
-                }
+            if let WindowEvent::CloseRequested { .. } = evenement {
+                fenetre_fermee(fenetre);
             }
         })
-        .run(tauri::generate_context!());
-    if resultat.is_err() {
-        boite("Goulot n'a pas pu ouvrir sa fenêtre. Le composant WebView2 de Windows est peut-être absent.");
+        .build(tauri::generate_context!());
+    match resultat {
+        // Sans fenêtre, Goulot continue : il ne s'arrête que par « Quitter ».
+        Ok(application) => application.run(|_, evenement| {
+            if let RunEvent::ExitRequested { api, code: None, .. } = evenement {
+                api.prevent_exit();
+            }
+        }),
+        Err(_) => boite("Goulot n'a pas pu démarrer. Le composant WebView2 de Windows est peut-être absent."),
     }
 }
 
