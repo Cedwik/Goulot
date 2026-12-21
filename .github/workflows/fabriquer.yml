@@ -291,12 +291,21 @@ jobs:
         run: |
           $exe = "$PWD\paquet\Goulot\goulot.exe"
           # La tâche que crée « Lancer Goulot avec Windows » : c'est par elle que le moteur revient.
-          schtasks /Create /TN "Goulot moteur" /TR "\`"$exe\`" --moteur" /SC ONLOGON /RL HIGHEST /F | Out-Null
+          schtasks /Create /TN "Goulot moteur" /TR "`"$exe`" --moteur" /SC ONLOGON /RL HIGHEST /F | Out-Null
           $moteurs = { Get-CimInstance Win32_Process -Filter "Name='goulot.exe'" | Where-Object { $_.CommandLine -like "*--moteur*" } }
           $goulot = Start-Process -FilePath $exe -PassThru -ArgumentList "--reduit"
-          Start-Sleep -Seconds 16
-          $avant = & $moteurs
-          if (-not $avant) { throw "le moteur n'a pas démarré" }
+          $avant = $null
+          foreach ($essai in 1..40) {
+            Start-Sleep -Seconds 1
+            $avant = & $moteurs
+            if ($avant) { break }
+          }
+          if (-not $avant) {
+            schtasks /Query /TN "Goulot moteur" /V /FO LIST | Select-String "Task To Run|Last Result|Status"
+            schtasks /Delete /TN "Goulot moteur" /F | Out-Null
+            throw "le moteur n'a pas démarré"
+          }
+          Start-Sleep -Seconds 6
           "moteur de départ : processus $($avant.ProcessId)"
           Stop-Process -Id $avant.ProcessId -Force
           $apres = $null
