@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
+use windows_sys::Win32::System::LibraryLoader::{FreeLibrary, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
 use windows_sys::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
     PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_FMT_LARGE,
@@ -50,7 +50,13 @@ pub struct Sonde {
     coeurs: u32,
     usage: Usage,
     capteur: Option<Capteur>,
+    /// Relevés faits depuis le dernier essai de branchement du capteur.
+    sans_capteur: u32,
 }
+
+/// Sans capteur, on réessaie de le brancher tous les tant de relevés (une à deux
+/// minutes) : un pilote graphique mis à jour remplace sa bibliothèque.
+const RELEVES_AVANT_REBRANCHEMENT: u32 = 30;
 
 impl Sonde {
     pub fn nouvelle() -> Sonde {
@@ -68,6 +74,7 @@ impl Sonde {
             coeurs: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
             usage: Usage::default(),
             capteur: Capteur::charger(),
+            sans_capteur: 0,
         }
     }
 
@@ -96,10 +103,11 @@ impl Sonde {
                 CloseHandle(cliche);
             }
         }
+        let gpu_watts = self.lire_capteur();
         let mut totaux = Totaux {
             vram_totale: self.vram_totale,
             coeurs: self.coeurs,
-            gpu_watts: self.capteur.as_ref().and_then(Capteur::watts),
+            gpu_watts,
             ..Totaux::default()
         };
         unsafe {
@@ -255,13 +263,51 @@ impl Drop for Usage {
     }
 }
 
+impl Sonde {
+    /// Puissance des cartes graphiques. Un capteur qui ne répond plus (pilote
+    /// déchargé ou remplacé par une mise à jour) est débranché, sa bibliothèque
+    /// rendue à Windows, puis rebranché plus tard sur le pilote du moment.
+    fn lire_capteur(&mut self) -> Option<f64> {
+        if let Some(capteur) = &self.capteur {
+            let watts = capteur.watts();
+            if watts.is_none() {
+                self.capteur = None;
+                self.sans_capteur = 0;
+            }
+            return watts;
+        }
+        self.sans_capteur += 1;
+        if self.sans_capteur >= RELEVES_AVANT_REBRANCHEMENT {
+            self.sans_capteur = 0;
+            self.capteur = Capteur::charger();
+            // La mémoire totale de la carte est relue avec le nouveau pilote.
+            if self.capteur.is_some() {
+                self.vram_totale = vram_totale().or(self.vram_totale);
+            }
+        }
+        self.capteur.as_ref().and_then(Capteur::watts)
+    }
+}
+
 /// Le capteur de puissance des cartes graphiques NVIDIA, lu par la bibliothèque
 /// `nvml.dll` que leur pilote installe dans le dossier système de Windows.
 /// Chargée par son chemin complet, depuis ce dossier que seul un administrateur
 /// peut modifier. Sans carte NVIDIA, il n'y a pas de capteur, et c'est dit.
 struct Capteur {
+    module: *mut c_void,
     puissance: unsafe extern "C" fn(*mut c_void, *mut u32) -> i32,
+    arreter: unsafe extern "C" fn() -> i32,
     cartes: Vec<*mut c_void>,
+}
+
+impl Drop for Capteur {
+    /// Rend la bibliothèque du pilote : Goulot ne la retient pas pendant une mise à jour.
+    fn drop(&mut self) {
+        unsafe {
+            (self.arreter)();
+            FreeLibrary(self.module);
+        }
+    }
 }
 
 impl Capteur {
@@ -281,25 +327,45 @@ impl Capteur {
                 return None;
             }
             let symbole = |nom: &CStr| GetProcAddress(module, nom.as_ptr().cast()).map(|f| f as usize);
+            // Une bibliothèque incomplète ou qui refuse de démarrer est rendue aussitôt.
+            let rendre = || {
+                FreeLibrary(module);
+                None::<Capteur>
+            };
             type Demarrer = unsafe extern "C" fn() -> i32;
             type Compter = unsafe extern "C" fn(*mut u32) -> i32;
             type Designer = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
             type Puissance = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
-            let demarrer = std::mem::transmute::<usize, Demarrer>(symbole(c"nvmlInit_v2")?);
-            let compter = std::mem::transmute::<usize, Compter>(symbole(c"nvmlDeviceGetCount_v2")?);
-            let designer = std::mem::transmute::<usize, Designer>(symbole(c"nvmlDeviceGetHandleByIndex_v2")?);
-            let puissance = std::mem::transmute::<usize, Puissance>(symbole(c"nvmlDeviceGetPowerUsage")?);
+            let (Some(demarrer), Some(arreter), Some(compter), Some(designer), Some(puissance)) = (
+                symbole(c"nvmlInit_v2"),
+                symbole(c"nvmlShutdown"),
+                symbole(c"nvmlDeviceGetCount_v2"),
+                symbole(c"nvmlDeviceGetHandleByIndex_v2"),
+                symbole(c"nvmlDeviceGetPowerUsage"),
+            ) else {
+                return rendre();
+            };
+            let demarrer = std::mem::transmute::<usize, Demarrer>(demarrer);
+            let arreter = std::mem::transmute::<usize, Demarrer>(arreter);
+            let compter = std::mem::transmute::<usize, Compter>(compter);
+            let designer = std::mem::transmute::<usize, Designer>(designer);
+            let puissance = std::mem::transmute::<usize, Puissance>(puissance);
+            if demarrer() != 0 {
+                return rendre();
+            }
+            // À partir d'ici, le capteur se range tout seul (arrêt puis bibliothèque rendue).
+            let mut capteur = Capteur { module, puissance, arreter, cartes: Vec::new() };
             let mut nombre = 0u32;
-            if demarrer() != 0 || compter(&mut nombre) != 0 {
+            if compter(&mut nombre) != 0 {
                 return None;
             }
-            let cartes: Vec<*mut c_void> = (0..nombre.min(8))
+            capteur.cartes = (0..nombre.min(8))
                 .filter_map(|i| {
                     let mut carte = null_mut();
                     (designer(i, &mut carte) == 0 && !carte.is_null()).then_some(carte)
                 })
                 .collect();
-            (!cartes.is_empty()).then_some(Capteur { puissance, cartes })
+            (!capteur.cartes.is_empty()).then_some(capteur)
         }
     }
 

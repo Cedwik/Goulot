@@ -297,7 +297,8 @@ function dessinerReglages() {
 }
 
 function dessinerPied() {
-  const version = etat.version.split('.').slice(0, 2).join('.');
+  // « 1.3 » pour 1.3.0, « 1.3.1 » pour une version de correction.
+  const version = etat.version.replace(/\.0$/, '');
   const date = new Date(etat.date);
   const deux = (n) => String(n).padStart(2, '0');
   element('version').textContent = Number.isNaN(date.getTime())
@@ -307,10 +308,24 @@ function dessinerPied() {
 }
 
 function alerter(message) {
-  const alerte = element('alerte');
-  alerte.hidden = !message;
-  alerte.textContent = message || '';
+  const texte = String(message || '');
+  element('alerte').hidden = !texte;
+  element('alerte-texte').textContent = texte;
+  // Moteur arrêté et relance automatique impossible : un bouton la propose.
+  element('relancer').hidden = !texte.includes('Le moteur de Goulot s\'est arrêté.');
 }
+
+element('relancer').addEventListener('click', async () => {
+  element('relancer').disabled = true;
+  element('alerte-texte').textContent = 'Relance du moteur…';
+  try {
+    await invoquer('relancer');
+    await rafraichir(false);
+  } catch (e) {
+    alerter(e);
+  }
+  element('relancer').disabled = false;
+});
 
 function dessiner() {
   alerter(etat.erreur);

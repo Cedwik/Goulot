@@ -8,6 +8,7 @@ const MO = 2 ** 20;
 const SIGLES = { recu: '↓', envoye: '↑', ram: 'RAM', vram: 'VRAM', processeur: 'CPU', gpu: 'GPU', disque: 'Disque', watts: '≈' };
 let largeur = 0;
 let texte = '';
+let pannes = 0;
 
 function nombre(valeur) {
   const arrondi = Math.round(valeur * 10) / 10;
@@ -49,8 +50,16 @@ async function rafraichir() {
   try {
     recu = await invoquer('bandeau');
   } catch (_) {
-    return; // moteur occupé ou absent : on garde l'affichage et on réessaie au tour suivant
+    // Moteur absent : il est relancé tout seul. Après trois tours sans réponse, on le dit
+    // plutôt que de laisser des valeurs figées.
+    pannes += 1;
+    if (pannes === 3) {
+      texte = '';
+      document.getElementById('valeurs').replaceChildren(morceau('vide', 'Moteur arrêté : ouvrez Goulot'));
+    }
+    return;
   }
+  pannes = 0;
   const valeurs = Array.isArray(recu.valeurs) ? recu.valeurs : [];
   const lignes = valeurs.map((v) => [
     v.valeur, v.nom === '*' ? 'PC' : String(v.nom).replace(/\.exe$/, ''), SIGLES[v.valeur] || '', ecrire(v, recu.en_mbit),

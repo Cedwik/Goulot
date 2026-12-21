@@ -77,6 +77,18 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 - Les débits ne sont comptés que lorsque quelqu'un les regarde : la fenêtre ouverte, ou un débit
   dans le bandeau affiché. La courbe « Débit » d'une fiche a donc des creux le reste du temps.
 
+## Si le moteur s'arrête
+
+Le moteur peut s'arrêter sans que Goulot soit quitté : mise à jour du pilote de la carte graphique,
+arrêt forcé, panne. Depuis la 1.3.1 :
+
+- Avec « Lancer Goulot avec Windows » activé, le moteur est **relancé tout seul** en quelques
+  secondes, sans demande de droits ; les limites et les réglages sont repris.
+- Sinon, un message propose le bouton **« Relancer le moteur »** : Windows demande alors les droits
+  administrateur, comme au lancement. Goulot ne fait jamais surgir cette demande de lui-même.
+- Le capteur de la carte graphique est rebranché après une mise à jour du pilote (une à deux
+  minutes). Goulot rend la bibliothèque du pilote dès qu'elle ne répond plus.
+
 ## Bon à savoir
 
 - 1 Mo/s = 8 Mbit/s. Les fournisseurs d'accès parlent en Mbit/s, Steam et les navigateurs en Mo/s.

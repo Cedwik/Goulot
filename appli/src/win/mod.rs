@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -68,27 +69,89 @@ fn boite(message: &str) {
     }
 }
 
-/// Le canal vers le moteur. `None` : le moteur s'est arrêté.
-struct Lien(Mutex<Option<Canal>>);
+/// Début du message d'un moteur arrêté : la page y reconnaît quand proposer « Relancer le moteur ».
+const MOTEUR_ARRETE: &str = "Le moteur de Goulot s'est arrêté.";
+/// Délai entre deux essais de relance automatique du moteur.
+const ENTRE_RELANCES: Duration = Duration::from_secs(20);
+
+/// Le canal vers le moteur.
+struct Lien {
+    /// `None` : le moteur s'est arrêté.
+    canal: Mutex<Option<Canal>>,
+    /// La fenêtre principale est montrée : à redire à un moteur relancé.
+    visible: AtomicBool,
+    derniere_relance: Mutex<Option<Instant>>,
+}
 
 impl Lien {
-    /// Envoie une demande au moteur et attend sa réponse.
+    fn nouveau(canal: Canal) -> Lien {
+        Lien { canal: Mutex::new(Some(canal)), visible: AtomicBool::new(false), derniere_relance: Mutex::new(None) }
+    }
+
+    fn echanger(canal: &mut Option<Canal>, demande: &Demande) -> Option<String> {
+        let canal = canal.as_mut()?;
+        canal.ecrire(&demande.ecrire()).ok()?;
+        canal.lire(liaison::REPONSE_MAX).ok()?
+    }
+
+    /// Envoie une demande au moteur et attend sa réponse. Si le moteur s'est
+    /// arrêté (panne, pilote graphique mis à jour, arrêt forcé), il est relancé
+    /// sans rien demander quand c'est possible, et la demande est redite.
     fn demander(&self, demande: Demande) -> Result<Value, String> {
-        let mut canal = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let reponse = canal.as_mut().and_then(|canal| {
-            canal.ecrire(&demande.ecrire()).ok()?;
-            canal.lire(liaison::REPONSE_MAX).ok()?
-        });
-        match reponse {
-            Some(ligne) => liaison::lire_reponse(&ligne),
-            None => {
+        let mut canal = self.canal.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ligne) = Self::echanger(&mut canal, &demande) {
+            return liaison::lire_reponse(&ligne);
+        }
+        *canal = None;
+        let attendre = {
+            let mut derniere = self.derniere_relance.lock().unwrap_or_else(|e| e.into_inner());
+            let trop_tot = derniere.is_some_and(|d| d.elapsed() < ENTRE_RELANCES);
+            if !trop_tot {
+                *derniere = Some(Instant::now());
+            }
+            trop_tot
+        };
+        if !attendre {
+            *canal = rejoindre_sans_demande();
+            if canal.is_some() {
+                // Le moteur relancé relit ses réglages ; il lui manque seulement l'état de la fenêtre.
+                let visible = Demande::Surveiller { actif: self.visible.load(Ordering::SeqCst) };
+                let _ = Self::echanger(&mut canal, &visible);
+                if let Some(ligne) = Self::echanger(&mut canal, &demande) {
+                    return liaison::lire_reponse(&ligne);
+                }
                 *canal = None;
-                Err("Le moteur de Goulot s'est arrêté. Quittez Goulot (clic droit sur son icône près de \
-                     l'horloge), puis relancez-le."
-                    .to_string())
             }
         }
+        Err(format!(
+            "{MOTEUR_ARRETE} Goulot n'a pas pu le relancer tout seul : cliquez sur « Relancer le moteur » \
+             et acceptez la demande de Windows."
+        ))
     }
+
+    /// Relance demandée par l'utilisateur : passe au besoin par la demande de droits de Windows.
+    fn relancer(&self) -> Result<(), String> {
+        let mut canal = self.canal.lock().unwrap_or_else(|e| e.into_inner());
+        if Self::echanger(&mut canal, &Demande::Alertes).is_some() {
+            return Ok(());
+        }
+        *canal = Some(joindre(false).map_err(|erreur| format!("{MOTEUR_ARRETE} {erreur}"))?);
+        let visible = Demande::Surveiller { actif: self.visible.load(Ordering::SeqCst) };
+        let _ = Self::echanger(&mut canal, &visible);
+        Ok(())
+    }
+}
+
+/// Rejoint un moteur déjà revenu, ou le relance par sa tâche planifiée. Jamais
+/// de demande de droits ici : elle surgirait sans que personne n'ait rien demandé.
+fn rejoindre_sans_demande() -> Option<Canal> {
+    if let Ok(canal) = tuyau::joindre_pendant(Duration::ZERO) {
+        return Some(canal);
+    }
+    if !demarrage::lancer_moteur() {
+        return None;
+    }
+    tuyau::joindre_pendant(Duration::from_secs(10)).ok()
 }
 
 /// Lance le moteur en demandant les droits administrateur à Windows.
@@ -222,6 +285,12 @@ fn ouvrir(lien: State<'_, Lien>, nom: String) -> Result<(), String> {
         .map_err(|_| refus())
 }
 
+/// Bouton « Relancer le moteur » de la page, quand la relance automatique n'a pas suffi.
+#[tauri::command(async)]
+fn relancer(lien: State<'_, Lien>) -> Result<(), String> {
+    lien.relancer()
+}
+
 /// Met ou retire une valeur du bandeau : celle d'un programme, ou du PC entier (`*`).
 #[tauri::command(async)]
 fn epingler(lien: State<'_, Lien>, nom: String, valeur: String, actif: bool) -> Result<(), String> {
@@ -309,6 +378,7 @@ fn fenetre(app: AppHandle, fenetre: WebviewWindow, action: String) {
 
 /// Montre la fenêtre et met le comptage des débits en route.
 fn montrer(app: &AppHandle) {
+    app.state::<Lien>().visible.store(true, Ordering::SeqCst);
     let _ = app.state::<Lien>().demander(Demande::Surveiller { actif: true });
     if let Some(f) = fenetre_de(app) {
         let _ = f.unminimize();
@@ -322,6 +392,7 @@ fn masquer(app: &AppHandle) {
     if let Some(f) = fenetre_de(app) {
         let _ = f.hide();
     }
+    app.state::<Lien>().visible.store(false, Ordering::SeqCst);
     let _ = app.state::<Lien>().demander(Demande::Surveiller { actif: false });
 }
 
@@ -549,7 +620,7 @@ pub fn principal() {
     };
 
     let resultat = tauri::Builder::default()
-        .manage(Lien(Mutex::new(Some(canal))))
+        .manage(Lien::nouveau(canal))
         .invoke_handler(tauri::generate_handler![
             etat,
             limiter,
@@ -561,6 +632,7 @@ pub fn principal() {
             detail,
             seuil,
             ouvrir,
+            relancer,
             epingler,
             puissance,
             premier_plan,
@@ -677,7 +749,7 @@ fn essai_liaison(arguments: &[String]) -> i32 {
             false
         }
         Ok(canal) => {
-            let lien = Lien(Mutex::new(Some(canal)));
+            let lien = Lien::nouveau(canal);
             let version = lien.demander(Demande::Etat).map(|etat| etat["version"].to_string());
             lignes.push(format!("état reçu du moteur : {version:?}"));
             let refus = lien.demander(Demande::Limiter { nom: nom.clone(), ko: Some(1) });

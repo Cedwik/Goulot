@@ -287,6 +287,36 @@ jobs:
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
           exit 0
 
+      - name: Le moteur arrêté de force est relancé tout seul (sans demande de droits)
+        run: |
+          $exe = "$PWD\paquet\Goulot\goulot.exe"
+          # La tâche que crée « Lancer Goulot avec Windows » : c'est par elle que le moteur revient.
+          schtasks /Create /TN "Goulot moteur" /TR "\`"$exe\`" --moteur" /SC ONLOGON /RL HIGHEST /F | Out-Null
+          $moteurs = { Get-CimInstance Win32_Process -Filter "Name='goulot.exe'" | Where-Object { $_.CommandLine -like "*--moteur*" } }
+          $goulot = Start-Process -FilePath $exe -PassThru -ArgumentList "--reduit"
+          Start-Sleep -Seconds 16
+          $avant = & $moteurs
+          if (-not $avant) { throw "le moteur n'a pas démarré" }
+          "moteur de départ : processus $($avant.ProcessId)"
+          Stop-Process -Id $avant.ProcessId -Force
+          $apres = $null
+          foreach ($essai in 1..40) {
+            Start-Sleep -Seconds 1
+            $apres = & $moteurs
+            if ($apres) { break }
+          }
+          schtasks /Delete /TN "Goulot moteur" /F | Out-Null
+          if ($goulot.HasExited) { throw "la fenêtre s'est arrêtée avec le moteur" }
+          if (-not $apres) { throw "le moteur n'a pas été relancé en 40 secondes" }
+          "moteur relancé : processus $($apres.ProcessId), après $essai s"
+          # Le moteur revenu répond : le bandeau redemande ses valeurs toutes les 2 s, la fenêtre reste en vie.
+          Start-Sleep -Seconds 6
+          if (-not (& $moteurs)) { throw "le moteur relancé ne tient pas" }
+          Stop-Process -Id $goulot.Id -Force
+          Start-Sleep -Seconds 3
+          if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
+          exit 0
+
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}

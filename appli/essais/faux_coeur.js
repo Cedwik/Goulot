@@ -23,6 +23,13 @@
   window.__appels = [];
   const invoke = async (commande, p) => {
     window.__appels.push([commande, p]);
+    // Moteur arrêté : toute demande échoue, jusqu'à ce que « relancer » aboutisse.
+    if (commande === 'relancer') {
+      if (window.__relanceRefusee) throw 'Le moteur de Goulot s\u2019est arrêté. Goulot a besoin des droits administrateur pour son moteur.'.replace('\u2019', "'");
+      window.__moteurArrete = false;
+      return null;
+    }
+    if (window.__moteurArrete) throw "Le moteur de Goulot s'est arrêté. Goulot n'a pas pu le relancer tout seul : cliquez sur « Relancer le moteur » et acceptez la demande de Windows.";
     if (commande === 'etat') {
       tour++;
       const lignes = base.map(([nom, recu, envoye]) => {

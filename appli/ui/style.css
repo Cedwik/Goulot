@@ -76,7 +76,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round
 .carte-zone { position: relative; min-width: 0; display: flex; }
 .carte-zone > .carte { flex: 1; min-width: 0; }
 
-#alerte { flex: none; margin: 12px 20px 0; padding: 10px 14px; background: #3B1F24; border: 1px solid #7A3A42; border-radius: 8px; color: #FFD9DD; user-select: text; }
+#alerte[hidden] { display: none; }
+#alerte button { flex: none; height: 28px; padding: 0 12px; background: #7A3A42; border: 1px solid #A8525C; border-radius: 6px; color: #FFF; white-space: nowrap; }
+#alerte button:hover { background: #8E4650; }
+#alerte { display: flex; align-items: center; gap: 14px; flex: none; margin: 12px 20px 0; padding: 10px 14px; background: #3B1F24; border: 1px solid #7A3A42; border-radius: 8px; color: #FFD9DD; user-select: text; }
 
 .outils { flex: none; display: flex; align-items: center; gap: 12px; padding: 16px 20px 14px; }
 .recherche { position: relative; width: 286px; }
