@@ -288,7 +288,6 @@ jobs:
           Stop-Process -Id $goulot.Id -Force
           Start-Sleep -Seconds 3
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
-          Remove-Item "$env:ProgramFiles\Goulot" -Recurse -Force -ErrorAction SilentlyContinue
           exit 0
 
       - name: Le bandeau seul, Goulot rangé près de l'horloge (capture d'écran)
@@ -322,7 +321,6 @@ jobs:
           Stop-Process -Id $goulot.Id -Force
           Start-Sleep -Seconds 3
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
-          Remove-Item "$env:ProgramFiles\Goulot" -Recurse -Force -ErrorAction SilentlyContinue
           exit 0
 
       - name: Le moteur arrêté de force est relancé tout seul (sans demande de droits)
