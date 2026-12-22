@@ -164,6 +164,16 @@ jobs:
           if ($mo -lt 400 -or $mo -gt 1500) { throw "powershell.exe mesuré à $mo Mo : hors de la fourchette attendue (400 à 1500)" }
           "powershell.exe : $mo Mo mesurés pour 400 Mo réservés"
 
+      - name: Onglet Disque, en lecture seule (analyse, mesures, programmes)
+        run: |
+          # Rien n'est effacé ni désinstallé ici : l'essai ne fait que lire.
+          $essai = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru `
+            -ArgumentList "--essai-disque", "D:", "$PWD\disque.txt"
+          $essai.WaitForExit(540000) | Out-Null
+          if (-not $essai.HasExited) { Stop-Process -Id $essai.Id -Force; throw "l'essai du disque n'a pas fini en 9 minutes" }
+          Get-Content disque.txt -Encoding utf8
+          if ($essai.ExitCode -ne 0) { throw "l'essai de l'onglet Disque a échoué (code $($essai.ExitCode))" }
+
       - name: Notification de Windows (capture d'écran)
         run: |
           $annonce = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru -ArgumentList "--essai-annonce"

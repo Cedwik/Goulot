@@ -49,7 +49,16 @@ pub enum Demande {
     BandeauPlace { x: i32, y: i32 },
     /// Puissance du processeur à pleine charge, en watts, pour l'estimation de la consommation.
     Puissance { watts: u64 },
+    /// Lance l'analyse d'un lecteur (`c:`), en arrière-plan.
+    DisqueAnalyser { lecteur: String },
+    /// Où en est l'analyse, et le contenu d'un dossier désigné par ses noms depuis la racine.
+    Disque { noms: Vec<String> },
+    /// Ce que pèsent les fichiers temporaires que seul Windows peut vider.
+    NettoyageSysteme,
 }
+
+/// Un dossier est désigné par au plus tant de noms depuis la racine du lecteur.
+pub const NOMS_MAX: usize = 96;
 
 impl Demande {
     /// La demande sur une ligne, sans le retour à la ligne final.
@@ -74,6 +83,9 @@ impl Demande {
             Demande::BandeauVisible { actif } => json!({ "demande": "bandeau_visible", "actif": actif }),
             Demande::BandeauPlace { x, y } => json!({ "demande": "bandeau_place", "x": x, "y": y }),
             Demande::Puissance { watts } => json!({ "demande": "puissance", "watts": watts }),
+            Demande::DisqueAnalyser { lecteur } => json!({ "demande": "disque_analyser", "lecteur": lecteur }),
+            Demande::Disque { noms } => json!({ "demande": "disque", "noms": noms }),
+            Demande::NettoyageSysteme => json!({ "demande": "nettoyage_systeme" }),
         }
         .to_string()
     }
@@ -117,6 +129,21 @@ impl Demande {
                 entier("x").zip(entier("y")).map(|(x, y)| Demande::BandeauPlace { x, y })
             }
             Some("puissance") => v.get("watts").and_then(Value::as_u64).map(|watts| Demande::Puissance { watts }),
+            Some("disque_analyser") => {
+                v.get("lecteur").and_then(Value::as_str).map(|lecteur| Demande::DisqueAnalyser { lecteur: lecteur.to_string() })
+            }
+            // Des noms de dossiers, jamais un chemin : ni séparateur, ni remontée.
+            Some("disque") => v.get("noms").and_then(Value::as_array).filter(|noms| noms.len() <= NOMS_MAX).and_then(|noms| {
+                noms.iter()
+                    .map(|nom| {
+                        nom.as_str()
+                            .filter(|n| !n.is_empty() && n.len() <= 255 && *n != "." && *n != ".." && !n.contains(['\\', '/', ':', '\0']))
+                            .map(str::to_string)
+                    })
+                    .collect::<Option<Vec<String>>>()
+                    .map(|noms| Demande::Disque { noms })
+            }),
+            Some("nettoyage_systeme") => Some(Demande::NettoyageSysteme),
             _ => None,
         };
         demande.ok_or_else(refus)
@@ -252,5 +279,38 @@ mod tests {
         // Canal fermé au milieu d'une ligne, ou octets qui ne sont pas du texte.
         assert!(lire_ligne(&mut io::Cursor::new(b"coupe".to_vec()), 10).is_err());
         assert!(lire_ligne(&mut io::Cursor::new(vec![0xff, b'\n']), 10).is_err());
+    }
+
+    #[test]
+    fn les_demandes_du_disque_font_l_aller_retour() {
+        for demande in [
+            Demande::DisqueAnalyser { lecteur: "c:".into() },
+            Demande::Disque { noms: vec![] },
+            Demande::Disque { noms: vec!["Users".into(), "Cédric".into(), "Mes vidéos".into()] },
+            Demande::NettoyageSysteme,
+        ] {
+            assert_eq!(Demande::lire(&demande.ecrire()), Ok(demande));
+        }
+    }
+
+    #[test]
+    fn un_dossier_se_designe_par_des_noms_jamais_par_un_chemin() {
+        for refusee in [
+            r#"{"demande":"disque"}"#,
+            r#"{"demande":"disque","noms":"Users"}"#,
+            r#"{"demande":"disque","noms":["Users",".."]}"#,
+            r#"{"demande":"disque","noms":["."]}"#,
+            r#"{"demande":"disque","noms":["Users\\Cedric"]}"#,
+            r#"{"demande":"disque","noms":["Users/Cedric"]}"#,
+            r#"{"demande":"disque","noms":["D:"]}"#,
+            r#"{"demande":"disque","noms":[""]}"#,
+            r#"{"demande":"disque","noms":[12]}"#,
+            r#"{"demande":"disque_analyser"}"#,
+            r#"{"demande":"disque_analyser","lecteur":3}"#,
+        ] {
+            assert!(Demande::lire(refusee).is_err(), "{refusee}");
+        }
+        let trop = Demande::Disque { noms: vec!["a".to_string(); NOMS_MAX + 1] };
+        assert!(Demande::lire(&trop.ecrire()).is_err());
     }
 }

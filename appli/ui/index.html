@@ -20,8 +20,8 @@
   <nav class="modules" aria-label="Modules de Goulot">
     <button type="button" data-module="reseau" aria-current="page">Réseau</button>
     <button type="button" data-module="memoire" aria-current="false">Mémoire</button>
+    <button type="button" data-module="disque" aria-current="false">Disque</button>
     <button type="button" class="bientot" disabled>Gardes · bientôt</button>
-    <button type="button" class="bientot" disabled>Matériel · bientôt</button>
   </nav>
   <div class="espace"></div>
   <div class="boutons-fenetre">
@@ -163,6 +163,139 @@
 </section>
 </div>
 
+<div id="vue-disque" class="vue" hidden>
+<div class="outils">
+  <div class="onglets" role="group" aria-label="Vue du disque">
+    <button type="button" data-disque="poids" aria-pressed="true">Ce qui pèse</button>
+    <button type="button" data-disque="programmes" aria-pressed="false">Programmes</button>
+    <button type="button" data-disque="nettoyage" aria-pressed="false">Nettoyage</button>
+  </div>
+  <div class="onglets" id="disque-lecteurs" role="group" aria-label="Disque analysé"></div>
+  <div class="espace"></div>
+  <span class="carte-note" id="disque-etat"></span>
+  <button type="button" id="disque-analyser" class="bouton">Analyser</button>
+</div>
+
+<div id="disque-poids" class="sous-vue">
+<section class="cartes" aria-label="Résumé du disque">
+  <div class="carte"><div class="carte-texte large">
+    <div class="carte-titre" id="disque-titre">Disque</div>
+    <div class="carte-valeur" id="disque-utilise">—</div>
+    <div class="jauge"><i id="disque-jauge"></i></div>
+    <div class="carte-note" id="disque-note"></div>
+  </div></div>
+  <div class="carte"><div class="carte-texte">
+    <div class="carte-titre">Place libre</div>
+    <div class="carte-valeur vert" id="disque-libre">—</div>
+    <div class="carte-note" id="disque-libre-note"></div>
+  </div></div>
+  <div class="carte"><div class="carte-texte">
+    <div class="carte-titre">Fichiers analysés</div>
+    <div class="carte-valeur" id="disque-fichiers">—</div>
+    <div class="carte-note" id="disque-fichiers-note"></div>
+  </div></div>
+  <div class="carte"><div class="carte-texte large">
+    <div class="carte-titre">Le plus gros ici</div>
+    <div class="carte-lignes"><span id="disque-gros">—</span></div>
+    <div class="carte-note" id="disque-gros-note"></div>
+  </div></div>
+</section>
+<section class="tableau poids" aria-label="Contenu du dossier">
+  <div class="fil">
+    <button type="button" id="disque-parent" class="icone-seule" aria-label="Dossier parent"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg></button>
+    <nav id="disque-fil" aria-label="Dossier affiché"></nav>
+    <div class="espace"></div>
+    <span id="disque-total"></span>
+  </div>
+  <div class="rangee tete">
+    <div>Dossier ou fichier</div>
+    <div>Taille</div>
+    <div>Part du dossier</div>
+    <div>Ce que c'est</div>
+    <div></div>
+  </div>
+  <div id="disque-lignes" class="lignes"></div>
+  <p id="disque-vide" class="vide" hidden></p>
+</section>
+</div>
+
+<div id="disque-programmes" class="sous-vue" hidden>
+<section class="tableau programmes" aria-label="Programmes installés">
+  <div class="fil">
+    <strong>Programmes installés</strong>
+    <span id="programmes-compte"></span>
+    <div class="espace"></div>
+    <label for="programmes-recherche" class="cache">Rechercher un programme</label>
+    <input id="programmes-recherche" type="search" placeholder="Rechercher un programme…" autocomplete="off" spellcheck="false" maxlength="100">
+  </div>
+  <div class="rangee tete">
+    <div>Programme</div>
+    <div>Éditeur</div>
+    <div>Taille</div>
+    <div>Installé le</div>
+    <div></div>
+  </div>
+  <div id="programmes-lignes" class="lignes"></div>
+  <p id="programmes-vide" class="vide" hidden></p>
+</section>
+<section class="tableau restes" aria-label="Restes de programmes déjà retirés">
+  <div class="fil">
+    <strong>Dossiers que plus aucun programme ne revendique</strong>
+    <span id="restes-compte"></span>
+  </div>
+  <div id="restes-lignes" class="lignes"></div>
+  <p id="restes-vide" class="vide" hidden></p>
+</section>
+</div>
+
+<div id="disque-nettoyage" class="sous-vue" hidden>
+<div class="deux-colonnes">
+<section class="tableau familles" aria-label="Ce qui peut être vidé">
+  <div class="fil">
+    <strong>Ce que Goulot peut vider</strong>
+    <span id="familles-compte"></span>
+  </div>
+  <div id="familles-lignes" class="lignes"></div>
+  <div class="fil">
+    <strong>Ce que seul Windows peut vider</strong>
+    <span>Goulot les mesure, Windows les vide</span>
+    <div class="espace"></div>
+    <button type="button" id="nettoyage-windows" class="bouton">Ouvrir le nettoyage de Windows</button>
+  </div>
+  <div id="systeme-lignes" class="lignes"></div>
+</section>
+<aside class="cote">
+  <div class="bloc">
+    <div class="carte-titre">Place à reprendre</div>
+    <div class="carte-valeur bleu" id="nettoyage-total">—</div>
+    <div class="carte-note" id="nettoyage-choix"></div>
+    <button type="button" id="nettoyer" class="bouton principal">Nettoyer</button>
+    <p class="carte-note" id="nettoyage-bilan"></p>
+  </div>
+  <div class="bloc">
+    <strong>Ce que Goulot ne touche jamais</strong>
+    <p>Mots de passe, sessions et historique des navigateurs. Registre de Windows. Vos documents, photos et vidéos. Les fichiers en cours d'utilisation.</p>
+  </div>
+</aside>
+</div>
+</div>
+</div>
+
+<dialog id="apercu" aria-labelledby="apercu-titre">
+  <form method="dialog">
+    <div class="dialogue-tete">
+      <h2 id="apercu-titre"></h2>
+      <button type="submit" value="fermer" class="icone-seule" aria-label="Fermer"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+    </div>
+    <p class="apercu-note" id="apercu-note"></p>
+    <div id="apercu-lignes"></div>
+    <div class="dialogue-pied">
+      <div class="espace"></div>
+      <button type="submit" value="fermer" class="principal">Fermer</button>
+    </div>
+  </form>
+</dialog>
+
 <footer>
   <span id="astuce">Clic sur un nom : sa fiche · double-clic sur une ligne : sa limite.</span>
   <span id="version"></span>
@@ -278,5 +411,6 @@
 
 <script src="app.js"></script>
 <script src="memoire.js"></script>
+<script src="disque.js"></script>
 </body>
 </html>

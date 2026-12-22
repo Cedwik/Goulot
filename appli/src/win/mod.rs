@@ -11,8 +11,11 @@
 mod annonce;
 mod bandeau;
 mod demarrage;
+mod disques;
 mod divert;
 mod icones;
+mod installes;
+mod menage;
 mod moteur;
 mod ports;
 mod serveur;
@@ -282,6 +285,86 @@ fn ouvrir(lien: State<'_, Lien>, nom: String) -> Result<(), String> {
         .spawn()
         .map(drop)
         .map_err(|_| refus())
+}
+
+// ---------- l'onglet Disque ----------
+
+/// Où en est l'analyse du disque, et le contenu d'un dossier désigné par ses noms.
+#[tauri::command(async)]
+fn disque(lien: State<'_, Lien>, noms: Vec<String>) -> Result<Value, String> {
+    lien.demander(Demande::Disque { noms })
+}
+
+#[tauri::command(async)]
+fn disque_analyser(lien: State<'_, Lien>, lecteur: String) -> Result<(), String> {
+    lien.demander(Demande::DisqueAnalyser { lecteur }).map(drop)
+}
+
+/// Envoie à la Corbeille un élément qui appartient à l'utilisateur. `false` : annulé dans Windows.
+#[tauri::command(async)]
+fn jeter(chemin: String) -> Result<bool, String> {
+    menage::jeter(&chemin)
+}
+
+/// Montre un fichier ou un dossier dans l'Explorateur de Windows.
+#[tauri::command(async)]
+fn voir_dossier(chemin: String) -> Result<(), String> {
+    menage::voir(&chemin)
+}
+
+/// Ce que pèsent les fichiers temporaires : ceux de l'utilisateur, mesurés ici,
+/// et ceux de Windows, que seul le moteur peut lire.
+#[tauri::command(async)]
+fn nettoyage(lien: State<'_, Lien>) -> Result<Value, String> {
+    let systeme = lien.demander(Demande::NettoyageSysteme)?;
+    Ok(serde_json::json!({ "familles": menage::mesurer(), "systeme": systeme }))
+}
+
+/// La mesure des fichiers temporaires de Windows seule, redemandée tant qu'elle est en cours.
+#[tauri::command(async)]
+fn nettoyage_systeme(lien: State<'_, Lien>) -> Result<Value, String> {
+    lien.demander(Demande::NettoyageSysteme)
+}
+
+#[tauri::command(async)]
+fn nettoyage_liste(famille: String) -> Result<Value, String> {
+    menage::lister(&famille)
+}
+
+/// Vide les familles choisies. Tout se fait sans droits administrateur.
+#[tauri::command(async)]
+fn nettoyer(familles: Vec<String>) -> Result<Value, String> {
+    if familles.len() > 8 {
+        return Err("Demande refusée.".to_string());
+    }
+    menage::nettoyer(&familles)
+}
+
+/// Ouvre une page des Paramètres de Windows : « stockage » ou « applications ».
+#[tauri::command(async)]
+fn page_windows(page: String) -> Result<(), String> {
+    menage::page_windows(&page)
+}
+
+#[tauri::command(async)]
+fn programmes() -> Value {
+    installes::decrire()
+}
+
+/// Lance le désinstallateur d'un programme, désigné par sa clé dans la liste de Windows.
+#[tauri::command(async)]
+fn desinstaller(cle: String) -> Result<(), String> {
+    installes::desinstaller(&cle)
+}
+
+#[tauri::command(async)]
+fn restes() -> Value {
+    installes::restes()
+}
+
+#[tauri::command(async)]
+fn jeter_reste(chemin: String) -> Result<bool, String> {
+    installes::jeter(&chemin)
 }
 
 /// Bouton « Relancer le moteur » de la page, quand la relance automatique n'a pas suffi.
@@ -566,6 +649,7 @@ pub fn principal() {
         Some("--essai-demarrage") => std::process::exit(essai_demarrage(&arguments[2..])),
         Some("--essai-liaison") => std::process::exit(essai_liaison(&arguments[2..])),
         Some("--essai-memoire") => std::process::exit(essai_memoire(&arguments[2..])),
+        Some("--essai-disque") => std::process::exit(essai_disque(&arguments[2..])),
         Some("--essai-annonce") => {
             annonce::montrer("lm studio.exe dépasse son seuil de mémoire", "13,1 Go de RAM utilisés, seuil fixé à 12,0 Go.");
             return;
@@ -605,6 +689,19 @@ pub fn principal() {
             seuil,
             ouvrir,
             relancer,
+            disque,
+            disque_analyser,
+            jeter,
+            voir_dossier,
+            nettoyage,
+            nettoyage_systeme,
+            nettoyage_liste,
+            nettoyer,
+            page_windows,
+            programmes,
+            desinstaller,
+            restes,
+            jeter_reste,
             epingler,
             puissance,
             premier_plan,
@@ -795,4 +892,117 @@ fn essai_memoire(arguments: &[String]) -> i32 {
     lignes.push(format!("résultat : {}", if reussi { "réussi" } else { "ECHEC" }));
     let _ = std::fs::write(rapport, lignes.join("\r\n"));
     if reussi { 0 } else { 1 }
+}
+
+/// `goulot.exe --essai-disque <lecteur> <rapport.txt>`
+/// Essai en lecture seule de l'onglet Disque : analyse d'un lecteur comme le
+/// fait le moteur, mesure des fichiers temporaires, liste des programmes.
+/// Rien n'est effacé, désinstallé ni envoyé à la Corbeille par cet essai.
+fn essai_disque(arguments: &[String]) -> i32 {
+    let [lecteur, rapport] = arguments else { return 2 };
+    let mut lignes = vec![format!("Goulot {VERSION} : essai en lecture seule de l'onglet Disque sur {lecteur}")];
+    let mut fautes = Vec::new();
+    let attendre = |fini: &dyn Fn() -> bool| {
+        let depart = Instant::now();
+        while !fini() && depart.elapsed() < Duration::from_secs(240) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        fini()
+    };
+
+    // 1. L'analyse du lecteur, par le même chemin que le moteur.
+    let disques = disques::Disques::default();
+    if disques.analyser("zz").is_ok() || disques.analyser("serveur").is_ok() {
+        fautes.push("un lecteur invalide a été accepté".to_string());
+    }
+    match disques.analyser(lecteur) {
+        Err(message) => fautes.push(format!("analyse refusée : {message}")),
+        Ok(()) => {
+            if !attendre(&|| disques.decrire(&[])["analyse"] == true) {
+                fautes.push("l'analyse n'a pas fini en 4 minutes".to_string());
+            }
+            let etat = disques.decrire(&[]);
+            lignes.push(format!("disques du PC : {}", etat["lecteurs"]));
+            lignes.push(format!(
+                "analyse de {} : {} fichiers, {} Mo, en {:.1} s",
+                etat["lecteur"],
+                etat["fichiers_vus"],
+                etat["octets_vus"].as_u64().unwrap_or(0) >> 20,
+                etat["duree"].as_f64().unwrap_or(0.0)
+            ));
+            let enfants = etat["dossier"]["enfants"].as_array().cloned().unwrap_or_default();
+            for enfant in enfants.iter().take(6) {
+                lignes.push(format!(
+                    "  {} : {} Mo, {}, supprimable : {}",
+                    enfant["chemin"],
+                    enfant["taille"].as_u64().unwrap_or(0) >> 20,
+                    enfant["nature"],
+                    enfant["supprimable"]
+                ));
+            }
+            if etat["fichiers_vus"].as_u64().unwrap_or(0) == 0 || enfants.is_empty() {
+                fautes.push("l'analyse n'a rien trouvé".to_string());
+            }
+            // On entre dans le premier dossier qui s'ouvre, par son nom.
+            if let Some(nom) = enfants.iter().find(|e| e["ouvrable"] == true).and_then(|e| e["nom"].as_str()) {
+                let dedans = disques.decrire(&[nom.to_string()]);
+                lignes.push(format!("dans {nom} : {} éléments", dedans["dossier"]["enfants"].as_array().map_or(0, Vec::len)));
+                if dedans["dossier"].is_null() {
+                    fautes.push(format!("le dossier {nom} est introuvable dans l'analyse"));
+                }
+            }
+            if !disques.decrire(&["..".to_string()])["dossier"].is_null() {
+                fautes.push("une remontée de dossier a été acceptée".to_string());
+            }
+        }
+    }
+
+    // 2. Les fichiers temporaires de Windows, mesurés comme par le moteur.
+    disques.systeme();
+    if !attendre(&|| disques.systeme()["en_cours"] == false) {
+        fautes.push("la mesure des fichiers de Windows n'a pas fini".to_string());
+    }
+    for famille in disques.systeme()["familles"].as_array().into_iter().flatten() {
+        lignes.push(format!("  Windows, {} : {} Mo ({})", famille["famille"], famille["octets"].as_u64().unwrap_or(0) >> 20, famille["dossier"]));
+    }
+
+    // 3. Les fichiers temporaires de l'utilisateur : mesure et liste seulement.
+    for famille in menage::mesurer().as_array().into_iter().flatten() {
+        lignes.push(format!("  {} : {} Mo, {} fichiers", famille["famille"], famille["octets"].as_u64().unwrap_or(0) >> 20, famille["fichiers"]));
+    }
+    let liste = menage::lister("temporaires").map(|l| l.as_array().map_or(0, Vec::len)).unwrap_or(0);
+    lignes.push(format!("liste des fichiers temporaires : {liste} fichier(s) montrés"));
+    if menage::lister("inconnue").is_ok() {
+        fautes.push("une famille inconnue a été acceptée".to_string());
+    }
+
+    // 4. Les programmes installés et les restes, lus dans la liste de Windows.
+    let programmes = installes::decrire();
+    let liste = programmes.as_array().cloned().unwrap_or_default();
+    let prets = liste.iter().filter(|p| p["desinstallable"] == true).count();
+    lignes.push(format!("programmes installés : {}, dont {prets} que Goulot saurait désinstaller", liste.len()));
+    for programme in liste.iter().take(5) {
+        lignes.push(format!(
+            "  {} · {} · {} Mo · {}",
+            programme["nom"],
+            programme["editeur"],
+            programme["octets"].as_u64().unwrap_or(0) >> 20,
+            programme["date"]
+        ));
+    }
+    if liste.is_empty() {
+        fautes.push("aucun programme lu dans la liste de Windows".to_string());
+    }
+    let restes = installes::restes();
+    lignes.push(format!("dossiers que plus aucun programme ne revendique : {}", restes.as_array().map_or(0, Vec::len)));
+    for reste in restes.as_array().into_iter().flatten().take(8) {
+        lignes.push(format!("  {} : {} Mo", reste["chemin"], reste["octets"].as_u64().unwrap_or(0) >> 20));
+    }
+
+    for faute in &fautes {
+        lignes.push(format!("ECHEC : {faute}"));
+    }
+    lignes.push(format!("résultat : {}", if fautes.is_empty() { "conforme" } else { "non conforme" }));
+    let _ = std::fs::write(rapport, lignes.join("\r\n"));
+    i32::from(!fautes.is_empty())
 }

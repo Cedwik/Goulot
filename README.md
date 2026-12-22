@@ -77,6 +77,34 @@ Un ancien `reglages.json` (Goulot 0.x) est repris tel quel.
 - Les débits ne sont comptés que lorsque quelqu'un les regarde : la fenêtre ouverte, ou un débit
   dans le bandeau affiché. La courbe « Débit » d'une fiche a donc des creux le reste du temps.
 
+## L'onglet Disque : faire de la place
+
+Depuis la 1.5, un troisième onglet réunit ce que font d'ordinaire trois logiciels.
+
+- **Ce qui pèse.** « Analyser » parcourt un disque en arrière-plan, sans rien modifier (une à deux
+  minutes pour un disque bien rempli). Les plus gros dossiers viennent d'abord ; un clic entre
+  dedans. Goulot dit ce qu'il reconnaît : modèles d'IA, disque de WSL, jeux Steam, téléchargements,
+  fichiers de Windows. « Ouvrir » montre l'élément dans l'Explorateur. La corbeille n'est proposée
+  que pour ce qui vous appartient : votre dossier personnel (hors données des programmes) et les
+  autres disques. Windows demande confirmation, et l'élément part à la Corbeille.
+- **Programmes.** La liste des programmes installés, lue dans celle de Windows. « Désinstaller »
+  (deux clics) lance le désinstallateur du programme lui-même, celui que Windows lancerait. Dessous,
+  les dossiers de `Program Files` que plus aucun programme ne revendique : c'est une présomption,
+  un programme sans installateur peut y figurer. Rien n'est coché d'avance ; « Voir » ouvre le
+  dossier, « À la Corbeille » le jette, après confirmation de Windows.
+- **Nettoyage.** Goulot vide lui-même, sur deux clics : les fichiers temporaires de votre compte
+  vieux de plus d'un jour, les caches des navigateurs (Chrome, Edge, Brave, Vivaldi, Firefox), les
+  rapports de plantage, et la Corbeille. « Liste » montre avant les plus gros fichiers concernés.
+  Les restes de mises à jour, l'ancienne installation de Windows et ses fichiers temporaires sont
+  mesurés, mais c'est Windows qui les vide : un bouton ouvre son nettoyage.
+
+Ce que Goulot ne fait jamais : toucher au registre de Windows, aux mots de passe, sessions et
+historique des navigateurs, à vos documents, ni effacer quoi que ce soit avec les droits
+administrateur. Le compactage du disque de WSL n'est pas automatisé (il arrête WSL et Docker).
+L'analyse est oubliée quand la fenêtre est rangée, pour que Goulot reste léger. Les tailles sont
+celles des fichiers : un dossier de Windows qui partage des fichiers peut paraître plus gros qu'il
+ne l'est.
+
 ## Un programme léger
 
 Depuis la 1.4, Goulot ne garde un navigateur intégré (WebView2, le composant qui affiche la fenêtre)
@@ -140,7 +168,7 @@ arrêt forcé, panne. Depuis la 1.3.1 :
     impose. Il n'a pas de fenêtre et s'arrête dès que la fenêtre de Goulot est quittée.
 - Ils se parlent par un canal interne au PC (un « tuyau nommé » de Windows), fermé aux autres
   ordinateurs et aux autres comptes du PC (administrateurs exceptés). Chacun vérifie que l'autre est bien le même `goulot.exe`.
-  La fenêtre ne peut adresser au moteur que dix-sept demandes, toutes vérifiées avant d'être appliquées :
+  La fenêtre ne peut adresser au moteur que vingt demandes, toutes vérifiées avant d'être appliquées :
   un défaut dans la fenêtre ne donne donc pas les droits administrateur.
 - Pour l'onglet Mémoire, le moteur lit la liste des processus, leurs compteurs de mémoire et de
   processeur, et le compteur de Windows pour la carte graphique. Il ne lit le contenu d'aucun
@@ -154,8 +182,17 @@ arrêt forcé, panne. Depuis la 1.3.1 :
   ni page web ni navigateur intégré pour lui. Il ne fait que lire ses valeurs auprès du moteur,
   se déplacer, se masquer et ouvrir Goulot. Relancer `goulot.exe` demande seulement au Goulot qui
   tourne d'ouvrir sa fenêtre.
+- Onglet Disque : le moteur (administrateur) ne fait que lire et compter, il n'efface jamais rien.
+  Toute suppression est faite par la fenêtre, sans droits : Goulot ne peut donc effacer que ce que
+  vous pourriez effacer vous-même. Un dossier est désigné au moteur par des noms pris dans sa
+  propre analyse, jamais par un chemin. Les dossiers à vider sont fixés dans le programme ; la page
+  ne donne que le nom d'une famille. Avant d'envoyer un élément à la Corbeille, Goulot revérifie
+  qu'il vous appartient ; pour un reste, qu'il figure toujours parmi les restes. Une commande de
+  désinstallation est relue dans la liste de Windows et refusée si elle ne désigne pas un `.exe`
+  par son chemin complet, ou si elle passe par un interpréteur de commandes. Un lien (jonction,
+  lien symbolique) n'est jamais suivi ni effacé.
 - Limite à connaître : un programme malveillant déjà en route sous votre compte pourrait se faire
-  passer pour la fenêtre. Il n'obtiendrait rien de plus que ces dix-sept demandes (poser ou retirer des
+  passer pour la fenêtre. Il n'obtiendrait rien de plus que ces vingt demandes (poser ou retirer des
   limites de débit et des seuils d'alerte, régler le lancement avec Windows, le bandeau et
   l'épingle, lire les débits, la mémoire et l'activité des programmes).
 - Dans `C:\Program Files\`, seul un administrateur peut remplacer les fichiers de Goulot et ses

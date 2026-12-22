@@ -483,6 +483,7 @@ let moduleActif = 'reseau';
 const MODULES = {
   reseau: ['Débits en direct · Gestionnaire de vitesse', 'Clic sur un nom : sa fiche · double-clic sur une ligne : sa limite.'],
   memoire: ['Mémoire en direct · RAM et VRAM', ''],
+  disque: ['Disque · faire de la place', ''],
 };
 
 function choisirModule(nom) {
@@ -492,9 +493,11 @@ function choisirModule(nom) {
   }
   element('vue-reseau').hidden = nom !== 'reseau';
   element('vue-memoire').hidden = nom !== 'memoire';
+  element('vue-disque').hidden = nom !== 'disque';
   element('sous-titre').textContent = MODULES[nom][0];
   element('astuce').textContent = MODULES[nom][1];
   if (nom === 'memoire') rafraichirMemoire(true);
+  if (nom === 'disque') ouvrirDisque();
 }
 for (const bouton of document.querySelectorAll('[data-module]')) {
   bouton.addEventListener('click', () => choisirModule(bouton.dataset.module));

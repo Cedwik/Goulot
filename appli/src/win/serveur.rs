@@ -19,6 +19,7 @@ use goulot_coeur::reglages::{self, Limite, Reglages};
 use serde_json::{json, Value};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
+use super::disques::Disques;
 use super::divert::Divert;
 use super::moteur::Moteur;
 use super::sonde::Sonde;
@@ -71,6 +72,8 @@ struct Interne {
     /// la fenêtre principale est montrée ; le comptage des débits tourne
     fenetre_visible: bool,
     comptage: bool,
+    /// Analyse des disques ; oubliée quand la fenêtre est rangée.
+    disques: Disques,
 }
 
 fn lire_reglages(chemin: &Path) -> Reglages {
@@ -125,6 +128,8 @@ impl Interne {
                 if actif {
                     // Ouvrir Goulot, c'est ouvrir un outil de contrôle : un programme qui se cache réagit.
                     self.memoire.suivi().fenetre_ouverte();
+                } else {
+                    self.disques.oublier();
                 }
                 self.regler_comptage();
             }
@@ -168,6 +173,9 @@ impl Interne {
             Demande::Memoire { courbes } => return Ok(self.memoire.suivi().liste(courbes)),
             Demande::Detail { nom } => return self.detail(&nom),
             Demande::Seuil { nom, mo } => self.seuil(&nom, mo)?,
+            Demande::DisqueAnalyser { lecteur } => self.disques.analyser(&lecteur)?,
+            Demande::Disque { noms } => return Ok(self.disques.decrire(&noms)),
+            Demande::NettoyageSysteme => return Ok(self.disques.systeme()),
             Demande::Alertes => {
                 let alertes = self.memoire.suivi().alertes();
                 return Ok(alertes.iter().map(|a| json!({ "titre": a.titre, "texte": a.texte })).collect());
@@ -421,6 +429,7 @@ pub fn principal(dossier: &Path) {
         memoire,
         fenetre_visible: false,
         comptage: false,
+        disques: Disques::default(),
     };
     // Le bandeau peut demander le comptage des débits avant même que la fenêtre s'ouvre.
     interne.regler_comptage();
