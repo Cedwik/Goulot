@@ -1,6 +1,6 @@
 [package]
 name = "goulot-coeur"
-version = "1.5.0"
+version = "1.5.1"
 edition = "2021"
 description = "Cœur de Goulot : tout ce qui ne dépend pas de Windows, donc testable partout"
 publish = false

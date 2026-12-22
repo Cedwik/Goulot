@@ -9,8 +9,9 @@ visible avec les valeurs de votre choix, et une **fiche complète** par programm
 ## Installation
 
 1. Quitter l'ancienne version de Goulot si elle tourne (icône près de l'horloge, « Quitter Goulot »).
-2. Dézipper `Goulot-x.y.z.zip` et déplacer le dossier `Goulot` dans `C:\Program Files\`
-   (conseillé, voir « Sécurité »).
+2. Dézipper `Goulot-x.y.z.zip` et déplacer le dossier `Goulot` dans `C:\Program Files\`.
+   Ailleurs (Bureau, Téléchargements…), Goulot fonctionne mais l'affiche en haut de sa fenêtre et
+   refuse de se lancer avec Windows (voir « Sécurité »).
 3. Lancer `goulot.exe` et accepter la demande de droits administrateur : elle concerne le seul
    moteur de Goulot, pas sa fenêtre (voir « Sécurité »).
 
@@ -86,17 +87,24 @@ Depuis la 1.5, un troisième onglet réunit ce que font d'ordinaire trois logici
   dedans. Goulot dit ce qu'il reconnaît : modèles d'IA, disque de WSL, jeux Steam, téléchargements,
   fichiers de Windows. « Ouvrir » montre l'élément dans l'Explorateur. La corbeille n'est proposée
   que pour ce qui vous appartient : votre dossier personnel (hors données des programmes) et les
-  autres disques. Windows demande confirmation, et l'élément part à la Corbeille.
+  autres disques. Un second clic est demandé (« Jeter ? »), puis l'élément part à la Corbeille.
 - **Programmes.** La liste des programmes installés, lue dans celle de Windows. « Désinstaller »
   (deux clics) lance le désinstallateur du programme lui-même, celui que Windows lancerait. Dessous,
   les dossiers de `Program Files` que plus aucun programme ne revendique : c'est une présomption,
   un programme sans installateur peut y figurer. Rien n'est coché d'avance ; « Voir » ouvre le
-  dossier, « À la Corbeille » le jette, après confirmation de Windows.
-- **Nettoyage.** Goulot vide lui-même, sur deux clics : les fichiers temporaires de votre compte
+  dossier, « À la Corbeille » le jette, sur un second clic. Dans le doute, un dossier n'est pas
+  proposé : un nom trop court, ou proche de celui d'un programme installé (même masqué), suffit à
+  l'écarter.
+- **Nettoyage.** Goulot vide lui-même, sur deux clics (le bouton annonce ce qui partira, et tout
+  changement de case annule la confirmation) : les fichiers temporaires de votre compte
   vieux de plus d'un jour, les caches des navigateurs (Chrome, Edge, Brave, Vivaldi, Firefox), les
   rapports de plantage, et la Corbeille. « Liste » montre avant les plus gros fichiers concernés.
   Les restes de mises à jour, l'ancienne installation de Windows et ses fichiers temporaires sont
   mesurés, mais c'est Windows qui les vide : un bouton ouvre son nettoyage.
+
+Les gestes qui effacent demandent toujours deux clics : le bouton change de couleur, et le second
+clic ne compte qu'après un court instant, pour qu'un double clic ne confirme rien. Échap, ou un clic
+ailleurs, annule. Un refus (de Windows ou du moteur) reste affiché jusqu'à ce qu'on le ferme.
 
 Ce que Goulot ne fait jamais : toucher au registre de Windows, aux mots de passe, sessions et
 historique des navigateurs, à vos documents, ni effacer quoi que ce soit avec les droits
@@ -189,14 +197,23 @@ arrêt forcé, panne. Depuis la 1.3.1 :
   ne donne que le nom d'une famille. Avant d'envoyer un élément à la Corbeille, Goulot revérifie
   qu'il vous appartient ; pour un reste, qu'il figure toujours parmi les restes. Une commande de
   désinstallation est relue dans la liste de Windows et refusée si elle ne désigne pas un `.exe`
-  par son chemin complet, ou si elle passe par un interpréteur de commandes. Un lien (jonction,
-  lien symbolique) n'est jamais suivi ni effacé.
+  par son chemin complet, ou si elle passe par un programme de Windows qui en lance d'autres. Un
+  lien (jonction, lien symbolique) n'est jamais suivi ni effacé, y compris quand c'est le dossier à
+  vider lui-même. Un chemin que Windows lirait autrement qu'il n'est écrit (point ou espace final,
+  nom court `PROGRA~1`, flux `fichier:flux`, joker) est refusé, et le chemin réel, liens traversés,
+  est revérifié avant tout envoi à la Corbeille. Un fichier temporaire n'est jugé vieux que si sa
+  création aussi date de plus d'un jour : un fichier tout juste extrait reste.
 - Limite à connaître : un programme malveillant déjà en route sous votre compte pourrait se faire
   passer pour la fenêtre. Il n'obtiendrait rien de plus que ces vingt demandes (poser ou retirer des
   limites de débit et des seuils d'alerte, régler le lancement avec Windows, le bandeau et
-  l'épingle, lire les débits, la mémoire et l'activité des programmes).
+  l'épingle, lire les débits, la mémoire et l'activité des programmes, et, depuis la 1.5, lire le
+  nom et la taille des dossiers des disques analysés).
 - Dans `C:\Program Files\`, seul un administrateur peut remplacer les fichiers de Goulot et ses
-  réglages : c'est pourquoi ce dossier est conseillé. Les données de la fenêtre, elles, sont dans
+  réglages. Ailleurs, n'importe quel programme pourrait remplacer `goulot.exe` ; or « Lancer Goulot
+  avec Windows » crée une tâche qui démarre le moteur avec les droits administrateur sans rien
+  demander. Depuis la 1.5.1, Goulot refuse donc cette option hors de `Program Files`, retire la
+  tâche si elle existait, et l'affiche dans sa fenêtre. Le dossier « Program Files » est demandé à
+  Windows lui-même, pas lu dans une variable qu'un autre programme pourrait changer. Les données de la fenêtre, elles, sont dans
   votre profil (le composant WebView2 refuse de travailler dans `Program Files`).
 - Certains antivirus signalent WinDivert, parce que des outils douteux s'en servent aussi.
   L'option Windows « Intégrité de la mémoire » peut le bloquer ; Goulot l'indique alors.

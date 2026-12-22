@@ -4,7 +4,7 @@
 'use strict';
 
 const ASTUCES_DISQUE = {
-  poids: 'Supprimer envoie à la Corbeille, après confirmation de Windows. Ce qui appartient à Windows est protégé.',
+  poids: 'Supprimer envoie à la Corbeille, après un second clic de confirmation. Ce qui appartient à Windows est protégé.',
   programmes: 'Chaque programme est retiré par son propre désinstallateur. Goulot ne touche pas au registre de Windows.',
   nettoyage: 'Ici, les fichiers sont effacés pour de bon : regardez la liste avant. Rien n\'est vidé sans votre clic.',
 };
@@ -18,7 +18,7 @@ const FAMILLES = {
   temporaires: ['Fichiers temporaires', 'Brouillons laissés par les programmes, vieux de plus d\'un jour. Rien à perdre.'],
   navigateurs: ['Caches des navigateurs', 'Pages et images gardées en mémoire. Mots de passe, sessions et historique conservés.'],
   plantages: ['Rapports de plantage', 'Traces d\'anciennes pannes de programmes. Utiles seulement pour un diagnostic.'],
-  corbeille: ['Corbeille', 'Ce que vous avez déjà jeté. Windows demandera confirmation ; plus de récupération ensuite.'],
+  corbeille: ['Corbeille', 'Plus de récupération ensuite. Ce que vous avez déjà jeté ; Windows demandera confirmation.'],
   telechargements: ['Téléchargements de plus d\'un an', 'Vos propres fichiers : Goulot ne les vide pas, à vous de trier.'],
   mises_a_jour: ['Restes des mises à jour de Windows', 'Fichiers d\'installation déjà appliqués.'],
   windows_temp: ['Fichiers temporaires de Windows', 'Brouillons laissés par Windows et les installateurs.'],
@@ -35,7 +35,22 @@ let programmesListe = null;
 let restesListe = null;
 let nettoyageEtat = null;
 let famillesChoisies = new Set(['temporaires', 'navigateurs', 'plantages']);
-let confirmation = null; // bouton en attente d'un second clic
+let programmesErreur = false;
+let restesErreur = false;
+let nettoyageErreur = false;
+let nettoyageEnCours = false;
+let confirmation = null; // bouton en attente d'un second clic, avec de quoi le remettre au repos
+let jetes = new Set(); // chemins envoyés à la Corbeille depuis la dernière analyse
+let jetesAnalyse = null; // date de l'analyse à laquelle `jetes` se rapporte
+let disqueTour = 0; // numéro de la dernière demande de chaque vue : une réponse plus ancienne est ignorée
+let programmesTour = 0;
+let nettoyageTour = 0;
+let aRelire = false; // un désinstallateur a été lancé : la liste est relue au retour sur la fenêtre
+
+/** Délai pendant lequel un bouton tout juste armé ignore les clics : un double clic ne confirme rien. */
+const DELAI_CONFIRMATION = 800;
+/** Un bouton armé retombe au repos tout seul après ce temps. */
+const DUREE_CONFIRMATION = 6000;
 
 // ---------- textes ----------
 
@@ -50,31 +65,72 @@ function poids(octets) {
 
 const milliers = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u202F');
 
+/**
+ * Lance l'action d'un bouton, une seule à la fois : tant qu'elle n'a pas répondu,
+ * les clics suivants sont ignorés et le bouton est montré occupé.
+ */
+async function executer(bouton, action) {
+  if (bouton.getAttribute('aria-busy') === 'true') return;
+  bouton.setAttribute('aria-busy', 'true');
+  try {
+    await action(bouton);
+  } finally {
+    bouton.removeAttribute('aria-busy');
+  }
+}
+
 function boutonPetit(texte, action) {
   const bouton = creer('button', 'bouton petit', texte);
   bouton.type = 'button';
-  bouton.addEventListener('click', (e) => { e.stopPropagation(); action(bouton); });
+  bouton.addEventListener('click', (e) => { e.stopPropagation(); executer(bouton, action); });
   return bouton;
 }
 
-/** Un bouton qui demande un second clic avant d'agir : pas de geste irréversible par mégarde. */
-function boutonConfirme(texte, question, action) {
-  return boutonPetit(texte, (bouton) => {
-    if (confirmation === bouton) {
-      confirmation = null;
-      bouton.textContent = texte;
-      action(bouton);
+/** Remet au repos le bouton en attente d'un second clic, s'il y en a un. */
+function desarmer() {
+  if (!confirmation) return;
+  const { bouton, repos, minuterie } = confirmation;
+  confirmation = null;
+  clearTimeout(minuterie);
+  bouton.classList.remove('arme');
+  bouton.replaceChildren(...repos);
+}
+
+/**
+ * Demande un second clic avant d'agir : pas de geste irréversible par mégarde.
+ * Le second clic ne compte qu'après un court délai, pour qu'un double clic ou une
+ * touche restée enfoncée ne confirme rien, et le bouton armé change d'aspect.
+ * `question` : le texte du bouton armé, ou une fonction qui le donne.
+ */
+function deuxClics(bouton, question, action) {
+  bouton.addEventListener('keydown', (e) => { if (e.repeat) e.preventDefault(); });
+  bouton.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (bouton.getAttribute('aria-busy') === 'true') return;
+    if (confirmation && confirmation.bouton === bouton) {
+      if (performance.now() - confirmation.depuis < DELAI_CONFIRMATION || e.detail > 1) return;
+      desarmer();
+      executer(bouton, action);
       return;
     }
-    if (confirmation) confirmation.textContent = confirmation.dataset.texte;
-    confirmation = bouton;
-    bouton.dataset.texte = texte;
-    bouton.textContent = question;
-    setTimeout(() => {
-      if (confirmation === bouton) { confirmation = null; bouton.textContent = texte; }
-    }, 4000);
+    desarmer();
+    const repos = [...bouton.childNodes];
+    bouton.replaceChildren(typeof question === 'function' ? question() : question);
+    bouton.classList.add('arme');
+    confirmation = { bouton, repos, depuis: performance.now(), minuterie: setTimeout(() => { if (confirmation && confirmation.bouton === bouton) desarmer(); }, DUREE_CONFIRMATION) };
   });
+  return bouton;
 }
+
+function boutonConfirme(texte, question, action) {
+  const bouton = creer('button', 'bouton petit', texte);
+  bouton.type = 'button';
+  return deuxClics(bouton, question, action);
+}
+
+// Échap, ou un clic ailleurs, annule une confirmation en attente.
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') desarmer(); });
+document.addEventListener('click', (e) => { if (confirmation && !confirmation.bouton.contains(e.target)) desarmer(); }, true);
 
 async function tenter(action) {
   try {
@@ -114,7 +170,7 @@ function dessinerCartesDisque() {
   const l = lecteurChoisi();
   if (!l) return;
   const utilise = l.total - l.libre;
-  const part = Math.round((utilise / l.total) * 100);
+  const part = l.total > 0 ? Math.min(100, Math.max(0, Math.round((utilise / l.total) * 100))) : 0;
   element('disque-titre').textContent = 'Disque ' + l.lecteur;
   element('disque-utilise').textContent = poids(utilise);
   element('disque-jauge').style.width = part + '%';
@@ -171,14 +227,14 @@ function creerLigneDisque(enfant, total) {
   if (enfant.ouvrable) {
     const nom = creer('button', '', enfant.nom);
     nom.type = 'button';
-    nom.title = enfant.nom + ' : voir son contenu';
+    nom.title = net(enfant.nom) + ' : voir son contenu';
     nom.addEventListener('click', (e) => { e.stopPropagation(); entrer(); });
     caseNom.append(icone, nom);
     rangee.classList.add('ouvrable');
     rangee.addEventListener('click', (e) => { if (!e.target.closest('button')) entrer(); });
   } else {
     const nom = creer('span', '', enfant.nom);
-    nom.title = enfant.nom;
+    nom.title = net(enfant.nom);
     caseNom.append(icone, nom);
   }
   const part = creer('div', 'part');
@@ -195,21 +251,32 @@ function creerLigneDisque(enfant, total) {
   const actions = creer('div', 'actions');
   actions.append(boutonPetit('Ouvrir', () => tenter(() => invoquer('voir_dossier', { chemin: enfant.chemin }))));
   if (enfant.supprimable) {
-    const jeter = boutonPetit('', async () => {
+    const jeter = boutonConfirme('', 'Jeter ?', async () => {
       const fait = await tenter(() => invoquer('jeter', { chemin: enfant.chemin }));
       if (fait) {
-        rangee.remove();
+        jetes.add(enfant.chemin);
+        retirerJetes(disque && disque.dossier);
+        dessinerPoids();
         element('disque-etat').textContent = 'Envoyé à la Corbeille. Relancez l\'analyse pour mettre les tailles à jour.';
       }
     });
     jeter.classList.add('icone');
-    jeter.setAttribute('aria-label', 'Envoyer ' + enfant.nom + ' à la Corbeille');
+    jeter.setAttribute('aria-label', 'Envoyer ' + net(enfant.nom) + ' à la Corbeille');
     jeter.title = 'Envoyer à la Corbeille';
     jeter.append(dessin(DESSIN_CORBEILLE));
     actions.append(jeter);
   }
   rangee.append(caseNom, creer('div', 'chiffre', poids(enfant.taille)), casePart, nature, actions);
   return rangee;
+}
+
+/** Retire d'un dossier reçu du moteur ce qui a été jeté depuis l'analyse : le moteur ne le sait pas. */
+function retirerJetes(dossier) {
+  if (!dossier) return;
+  const partis = dossier.enfants.filter((enfant) => jetes.has(enfant.chemin));
+  if (partis.length === 0) return;
+  dossier.enfants = dossier.enfants.filter((enfant) => !jetes.has(enfant.chemin));
+  dossier.taille = Math.max(0, dossier.taille - partis.reduce((s, enfant) => s + enfant.taille, 0));
 }
 
 function dessinerPoids() {
@@ -248,8 +315,10 @@ function dessinerPoids() {
 }
 
 async function rafraichirDisque() {
+  const tour = ++disqueTour;
   let recu = await tenter(() => invoquer('disque', { noms: disqueNoms }));
-  if (!recu) return;
+  // Une demande plus récente est partie entre-temps : cette réponse n'est plus la bonne.
+  if (!recu || tour !== disqueTour) return;
   if (disqueLecteur === null) {
     const systeme = recu.lecteurs.find((l) => l.systeme) || recu.lecteurs[0];
     disqueLecteur = recu.lecteur || (systeme ? systeme.lecteur : null);
@@ -258,16 +327,24 @@ async function rafraichirDisque() {
   if (recu.analyse && !recu.dossier && disqueNoms.length > 0) {
     disqueNoms = [];
     recu = (await tenter(() => invoquer('disque', { noms: [] }))) || recu;
+    if (tour !== disqueTour) return;
   }
+  // Une nouvelle analyse a tout recompté : ce qui avait été jeté n'y figure plus.
+  const analyse = recu.lecteur + ' ' + recu.date;
+  if (analyse !== jetesAnalyse) {
+    jetesAnalyse = analyse;
+    jetes = new Set();
+  }
+  retirerJetes(recu.dossier);
   disque = recu;
   dessinerPoids();
 }
 
-element('disque-analyser').addEventListener('click', async () => {
+element('disque-analyser').addEventListener('click', () => executer(element('disque-analyser'), async () => {
   disqueNoms = [];
   await tenter(() => invoquer('disque_analyser', { lecteur: disqueLecteur }));
-  rafraichirDisque();
-});
+  await rafraichirDisque();
+}));
 element('disque-parent').addEventListener('click', () => { disqueNoms = disqueNoms.slice(0, -1); rafraichirDisque(); });
 
 // ---------- programmes et restes ----------
@@ -278,7 +355,8 @@ function dessinerProgrammes() {
   if (!programmesListe) {
     lignes.replaceChildren();
     vide.hidden = false;
-    vide.textContent = 'Lecture de la liste de Windows…';
+    vide.textContent = programmesErreur ? 'La liste de Windows n\'a pas pu être lue. Revenez sur cet onglet pour réessayer.' : 'Lecture de la liste de Windows…';
+    element('programmes-compte').textContent = '';
     return;
   }
   const cherche = element('programmes-recherche').value.trim().toLowerCase();
@@ -289,12 +367,15 @@ function dessinerProgrammes() {
   lignes.replaceChildren(...montres.map((p) => {
     const rangee = creer('div', 'rangee');
     const nom = creer('div', '', p.nom);
-    nom.title = p.nom;
+    nom.title = net(p.nom);
     const actions = creer('div', 'actions');
     actions.append(p.desinstallable
       ? boutonConfirme('Désinstaller', 'Confirmer ?', async () => {
         const lance = await tenter(() => invoquer('desinstaller', { cle: p.cle }).then(() => true));
-        if (lance) element('programmes-compte').textContent = 'Désinstallateur de ' + p.nom + ' lancé : suivez ses écrans, puis revenez sur cet onglet.';
+        if (lance) {
+          aRelire = true;
+          element('programmes-compte').textContent = 'Désinstallateur de ' + p.nom + ' lancé : suivez ses écrans, puis revenez ici.';
+        }
       })
       : boutonPetit('Via Windows', () => tenter(() => invoquer('page_windows', { page: 'applications' }))));
     rangee.append(nom, creer('div', '', p.editeur || '—'), creer('div', 'chiffre', p.octets ? poids(p.octets) : '—'),
@@ -309,7 +390,7 @@ function dessinerRestes() {
   if (!restesListe) {
     lignes.replaceChildren();
     vide.hidden = false;
-    vide.textContent = 'Recherche des restes…';
+    vide.textContent = restesErreur ? 'La recherche des restes n\'a pas abouti.' : 'Recherche des restes…';
     element('restes-compte').textContent = '';
     return;
   }
@@ -321,13 +402,14 @@ function dessinerRestes() {
   lignes.replaceChildren(...restesListe.map((r) => {
     const rangee = creer('div', 'rangee');
     const chemin = creer('div', '', r.chemin);
-    chemin.title = r.chemin;
+    chemin.title = net(r.chemin);
     const actions = creer('div', 'actions');
     actions.append(
       boutonPetit('Voir', () => tenter(() => invoquer('voir_dossier', { chemin: r.chemin }))),
-      boutonPetit('À la Corbeille', async () => {
+      boutonConfirme('À la Corbeille', 'Jeter ce dossier ?', async () => {
         const fait = await tenter(() => invoquer('jeter_reste', { chemin: r.chemin }));
-        if (fait) { restesListe = restesListe.filter((x) => x !== r); dessinerRestes(); }
+        // La liste a pu être relue entre-temps : le dossier jeté se reconnaît à son chemin.
+        if (fait && restesListe) { restesListe = restesListe.filter((x) => x.chemin !== r.chemin); dessinerRestes(); }
       }),
     );
     rangee.append(chemin, creer('div', 'chiffre', poids(r.octets)), creer('div', '', pluriel(r.fichiers, 'fichier', 'fichiers')), actions);
@@ -336,13 +418,27 @@ function dessinerRestes() {
 }
 
 async function chargerProgrammes() {
+  const tour = ++programmesTour;
+  aRelire = false;
   dessinerProgrammes();
   dessinerRestes();
-  programmesListe = (await tenter(() => invoquer('programmes'))) || [];
+  const programmes = await tenter(() => invoquer('programmes'));
+  if (tour !== programmesTour) return;
+  // Une erreur n'est pas une liste vide : elle se dit.
+  programmesErreur = !programmes;
+  if (programmes) programmesListe = programmes;
   dessinerProgrammes();
-  restesListe = (await tenter(() => invoquer('restes'))) || [];
+  const restes = await tenter(() => invoquer('restes'));
+  if (tour !== programmesTour) return;
+  restesErreur = !restes;
+  if (restes) restesListe = restes;
   dessinerRestes();
 }
+
+// Au retour sur la fenêtre après un désinstallateur, la liste est relue.
+window.addEventListener('focus', () => {
+  if (aRelire && moduleActif === 'disque' && disqueVue === 'programmes' && !confirmation) chargerProgrammes();
+});
 
 element('programmes-recherche').addEventListener('input', dessinerProgrammes);
 
@@ -353,19 +449,29 @@ function creerCoche(nom) {
   coche.type = 'button';
   coche.setAttribute('role', 'checkbox');
   coche.setAttribute('aria-checked', String(famillesChoisies.has(nom)));
-  coche.setAttribute('aria-label', 'Vider : ' + FAMILLES[nom][0]);
+  coche.setAttribute('aria-label', 'Vider : ' + titreFamille(nom));
   const trait = dessin(DESSIN_COCHE);
   trait.setAttribute('viewBox', '0 0 12 12');
   coche.append(trait);
-  coche.addEventListener('click', () => {
+  coche.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (nettoyageEnCours) return;
+    // Le choix change : une confirmation en attente ne vaut plus.
+    desarmer();
     if (!famillesChoisies.delete(nom)) famillesChoisies.add(nom);
     dessinerNettoyage();
+    const nouvelle = [...document.querySelectorAll('#familles-lignes .coche')].find((c) => c.getAttribute('aria-label') === coche.getAttribute('aria-label'));
+    if (nouvelle) nouvelle.focus();
   });
   return coche;
 }
 
+/** Le texte d'une famille ; une famille que la page ne connaît pas garde son nom. */
+const texteFamille = (nom) => (Object.hasOwn(FAMILLES, nom) ? FAMILLES[nom] : [String(nom), '']);
+const titreFamille = (nom) => texteFamille(nom)[0];
+
 function creerLigneFamille(f, coche, action) {
-  const [titre, explication] = FAMILLES[f.famille] || [f.famille, ''];
+  const [titre, explication] = texteFamille(f.famille);
   const rangee = creer('div', 'rangee');
   const texte = creer('div', 'famille-texte');
   const detail = creer('span', '', explication);
@@ -380,13 +486,13 @@ function creerLigneFamille(f, coche, action) {
 async function montrerListe(famille) {
   const fichiers = await tenter(() => invoquer('nettoyage_liste', { famille }));
   if (!fichiers) return;
-  element('apercu-titre').textContent = FAMILLES[famille][0];
+  element('apercu-titre').textContent = titreFamille(famille);
   element('apercu-note').textContent = fichiers.length === 0 ? 'Rien à effacer pour le moment.'
-    : 'Les ' + fichiers.length + ' plus gros fichiers qui seraient effacés :';
+    : fichiers.length === 1 ? 'Le seul fichier qui serait effacé :' : 'Les ' + fichiers.length + ' plus gros fichiers qui seraient effacés :';
   element('apercu-lignes').replaceChildren(...fichiers.map((f) => {
     const ligne = creer('div');
     const chemin = creer('span', '', f.chemin);
-    chemin.title = f.chemin;
+    chemin.title = net(f.chemin);
     ligne.append(chemin, creer('span', '', poids(f.octets)));
     return ligne;
   }));
@@ -397,8 +503,9 @@ function dessinerNettoyage() {
   const lignes = element('familles-lignes');
   const systeme = element('systeme-lignes');
   if (!nettoyageEtat) {
-    lignes.replaceChildren(creer('p', 'vide', 'Mesure en cours…'));
+    lignes.replaceChildren(creer('p', 'vide', nettoyageErreur ? 'La mesure n\'a pas pu être faite. Revenez sur cet onglet pour réessayer.' : 'Mesure en cours…'));
     systeme.replaceChildren();
+    element('nettoyer').disabled = true;
     return;
   }
   const familles = nettoyageEtat.familles;
@@ -419,41 +526,55 @@ function dessinerNettoyage() {
   const total = choisies.reduce((s, f) => s + f.octets, 0);
   element('nettoyage-total').textContent = poids(total);
   element('nettoyage-choix').textContent = pluriel(choisies.length, 'famille choisie', 'familles choisies') + ' sur ' + familles.filter((f) => f.vidable).length;
-  element('nettoyer').disabled = choisies.length === 0 || total === 0;
+  element('nettoyer').disabled = nettoyageEnCours || choisies.length === 0 || total === 0;
 }
 
 async function chargerNettoyage() {
+  const tour = ++nettoyageTour;
   dessinerNettoyage();
   const recu = await tenter(() => invoquer('nettoyage'));
+  if (tour !== nettoyageTour) return;
+  nettoyageErreur = !recu;
   if (recu) nettoyageEtat = recu;
   dessinerNettoyage();
 }
 
-element('nettoyer').addEventListener('click', async () => {
-  const bouton = element('nettoyer');
-  if (bouton.dataset.attente !== 'oui') {
-    bouton.dataset.attente = 'oui';
-    bouton.textContent = 'Effacer pour de bon ?';
-    setTimeout(() => { bouton.dataset.attente = ''; bouton.textContent = 'Nettoyer'; }, 4000);
-    return;
-  }
-  bouton.dataset.attente = '';
+/** Les familles cochées que Goulot sait vider, et ce qu'elles pèsent. */
+function choixDuNettoyage() {
+  const choisies = nettoyageEtat ? nettoyageEtat.familles.filter((f) => f.vidable && famillesChoisies.has(f.famille)) : [];
+  return { familles: choisies.map((f) => f.famille), octets: choisies.reduce((s, f) => s + f.octets, 0) };
+}
+
+// Le premier clic fige ce qui sera effacé et l'annonce ; changer une case annule tout.
+let nettoyageArme = null;
+deuxClics(element('nettoyer'), () => {
+  nettoyageArme = choixDuNettoyage();
+  return 'Effacer ' + poids(nettoyageArme.octets) + ' pour de bon ?';
+}, async (bouton) => {
+  const choix = nettoyageArme;
+  nettoyageArme = null;
+  if (!choix || choix.familles.length === 0 || nettoyageEnCours) return;
+  // Un seul nettoyage à la fois : le bouton reste éteint jusqu'à la réponse, quoi que la page redessine.
+  nettoyageEnCours = true;
   bouton.textContent = 'Nettoyage…';
   bouton.disabled = true;
-  const familles = nettoyageEtat.familles.filter((f) => f.vidable && famillesChoisies.has(f.famille)).map((f) => f.famille);
-  const bilan = await tenter(() => invoquer('nettoyer', { familles }));
+  element('nettoyage-bilan').textContent = '';
+  const bilan = await tenter(() => invoquer('nettoyer', { familles: choix.familles }));
+  nettoyageEnCours = false;
   bouton.textContent = 'Nettoyer';
   if (bilan) {
     element('nettoyage-bilan').textContent = poids(bilan.octets) + ' repris, ' + pluriel(bilan.fichiers, 'fichier effacé', 'fichiers effacés')
       + (bilan.refus > 0 ? ', ' + pluriel(bilan.refus, 'laissé car en cours d\'utilisation', 'laissés car en cours d\'utilisation') : '') + '.';
   }
-  chargerNettoyage();
+  await chargerNettoyage();
 });
 element('nettoyage-windows').addEventListener('click', () => tenter(() => invoquer('page_windows', { page: 'stockage' })));
 
 // ---------- les trois vues ----------
 
 function choisirVueDisque(vue) {
+  // Changer de vue annule une confirmation en attente.
+  desarmer();
   disqueVue = vue;
   for (const bouton of document.querySelectorAll('[data-disque]')) {
     bouton.setAttribute('aria-pressed', String(bouton.dataset.disque === vue));
@@ -481,8 +602,10 @@ setInterval(() => {
   if (disqueVue === 'nettoyage' && nettoyageEtat && nettoyageEtat.systeme.en_cours) {
     // Seule la mesure du moteur est redemandée : les familles de l'utilisateur sont déjà mesurées.
     invoquer('nettoyage_systeme').then((systeme) => {
+      if (!nettoyageEtat) return;
       nettoyageEtat.systeme = systeme;
-      dessinerNettoyage();
+      // Le redessin remplace les boutons : pas pendant qu'on est en train de cliquer dessus.
+      if (!confirmation) dessinerNettoyage();
     }).catch(() => {});
   }
 }, 1500);

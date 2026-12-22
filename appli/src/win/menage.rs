@@ -3,8 +3,9 @@
 //!
 //! Tout se fait ici sans droits administrateur : Goulot ne peut effacer que ce
 //! que l'utilisateur peut effacer lui-même. Les emplacements à vider sont fixés
-//! dans ce fichier ; la page ne fournit que le nom d'une famille. Pour la
-//! Corbeille, c'est Windows qui demande confirmation.
+//! dans ce fichier ; la page ne fournit que le nom d'une famille. Avant tout
+//! envoi à la Corbeille, la page demande un second clic ; Windows peut ajouter
+//! sa propre question, selon ses réglages.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -158,8 +159,8 @@ pub fn nettoyer(noms: &[String]) -> Result<Value, String> {
     Ok(json!({ "octets": total.octets, "fichiers": total.fichiers, "refus": total.refus, "corbeille": corbeille_videe }))
 }
 
-/// Envoie un fichier ou un dossier à la Corbeille. Windows demande confirmation,
-/// et prévient si l'élément est trop gros pour y tenir. `Ok(false)` : annulé.
+/// Envoie un fichier ou un dossier à la Corbeille. Windows prévient si l'élément
+/// est trop gros pour y tenir. `Ok(false)` : annulé.
 fn vers_la_corbeille(chemin: &str) -> Result<bool, String> {
     if !chemin_complet(chemin) || !Path::new(chemin).exists() {
         return Err("Cet élément est introuvable.".to_string());
@@ -193,8 +194,19 @@ fn reperes() -> Reperes {
 /// Envoie à la Corbeille un élément de l'onglet « Ce qui pèse » : seulement ce
 /// qui appartient à l'utilisateur, revérifié ici quoi que la page ait affiché.
 pub fn jeter(chemin: &str) -> Result<bool, String> {
-    if !reperes().supprimable(chemin) {
-        return Err("Goulot ne supprime pas cet élément : il appartient à Windows ou à un programme.".to_string());
+    let refus = || "Goulot ne supprime pas cet élément : il appartient à Windows ou à un programme.".to_string();
+    let reperes = reperes();
+    if !reperes.supprimable(chemin) {
+        return Err(refus());
+    }
+    // Le chemin tel que Windows le résout vraiment (jonctions traversées, noms
+    // courts développés) doit être acceptable lui aussi : un dossier de l'utilisateur
+    // qui mènerait ailleurs par un lien ne sert pas de passage.
+    let reel = std::fs::canonicalize(chemin).map_err(|_| "Cet élément est introuvable.".to_string())?;
+    let reel = reel.to_string_lossy();
+    let reel = reel.strip_prefix(r"\\?\").unwrap_or(&reel);
+    if !reperes.supprimable(reel) {
+        return Err(refus());
     }
     vers_la_corbeille(chemin)
 }

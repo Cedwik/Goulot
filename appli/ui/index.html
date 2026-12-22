@@ -32,7 +32,8 @@
   </div>
 </header>
 
-<div id="alerte" role="alert" hidden><span id="alerte-texte"></span><button type="button" id="relancer" hidden>Relancer le moteur</button></div>
+<div id="alerte" role="alert" hidden><span id="alerte-texte"></span><button type="button" id="relancer" hidden>Relancer le moteur</button><button type="button" id="alerte-fermer" hidden>Fermer</button></div>
+<div id="emplacement" role="note" hidden>Goulot n'est pas installé dans « C:\Program Files ». Il fonctionne, mais un autre programme pourrait remplacer ses fichiers : déplacez son dossier dans « C:\Program Files » dès que possible.</div>
 
 <div id="vue-reseau" class="vue">
 <div class="outils">
@@ -336,7 +337,7 @@
         <button type="button" id="pc-service" class="interrupteur" role="switch" aria-checked="false" aria-label="Limite du PC en service"><span></span></button>
       </div>
       <div class="reglage">
-        <div class="reglage-texte"><strong>Lancer Goulot avec Windows</strong><span>Démarre réduit près de l'horloge</span></div>
+        <div class="reglage-texte"><strong>Lancer Goulot avec Windows</strong><span id="demarrage-note">Démarre réduit près de l'horloge</span></div>
         <button type="button" id="demarrage" class="interrupteur" role="switch" aria-checked="false" aria-label="Lancer Goulot avec Windows"><span></span></button>
       </div>
       <div class="reglage">

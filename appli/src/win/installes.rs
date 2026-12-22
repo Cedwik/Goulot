@@ -52,9 +52,23 @@ fn nombre(cle: HKEY, sous_cle: &[u16], valeur: &str) -> Option<u32> {
     (code == 0).then_some(lu)
 }
 
-/// Les programmes de la liste de Windows, sans les composants et les mises à jour.
-/// Avec chacun : le chemin de son icône, qui sert à savoir quel dossier est le sien.
-fn lire() -> Vec<(Programme, Option<String>)> {
+/// Ce que la liste de Windows dit d'un programme, composants et mises à jour compris.
+struct Entree {
+    programme: Programme,
+    /// Chemin de son icône : sert à savoir quel dossier est le sien.
+    icone: Option<String>,
+    /// Montré dans « Applications installées » ; les composants et mises à jour ne le sont pas.
+    visible: bool,
+}
+
+/// Les programmes que Windows montre dans sa liste.
+fn visibles() -> Vec<Programme> {
+    lire().into_iter().filter(|entree| entree.visible).map(|entree| entree.programme).collect()
+}
+
+/// Toute la liste de Windows. Les entrées masquées (composants, mises à jour) ne
+/// sont jamais proposées à la désinstallation, mais leurs dossiers sont bien à elles.
+fn lire() -> Vec<Entree> {
     let mut programmes = Vec::new();
     for (lettre, ruche, vue) in RUCHES {
         let mut liste: HKEY = null_mut();
@@ -70,15 +84,15 @@ fn lire() -> Vec<(Programme, Option<String>)> {
             }
             // `nom` se termine par un zéro : il sert tel quel de sous-clé.
             let sous_cle = &nom[..=(longueur as usize).min(nom.len() - 1)];
-            let Some(affiche) = texte(liste, sous_cle, "DisplayName") else { continue };
-            if nombre(liste, sous_cle, "SystemComponent") == Some(1) || texte(liste, sous_cle, "ParentKeyName").is_some() {
-                continue;
-            }
+            let affiche = texte(liste, sous_cle, "DisplayName");
+            let masque = nombre(liste, sous_cle, "SystemComponent") == Some(1) || texte(liste, sous_cle, "ParentKeyName").is_some();
+            let visible = affiche.is_some() && !masque;
             let cle = String::from_utf16_lossy(&nom[..longueur as usize]);
-            programmes.push((
-                Programme {
+            programmes.push(Entree {
+                visible,
+                programme: Programme {
                     cle: format!("{lettre}:{cle}"),
-                    nom: affiche,
+                    nom: affiche.unwrap_or_default(),
                     editeur: texte(liste, sous_cle, "Publisher").unwrap_or_default(),
                     taille_ko: nombre(liste, sous_cle, "EstimatedSize").map(u64::from).filter(|ko| *ko > 0),
                     date: texte(liste, sous_cle, "InstallDate"),
@@ -86,8 +100,8 @@ fn lire() -> Vec<(Programme, Option<String>)> {
                     commande: texte(liste, sous_cle, "UninstallString"),
                     msi: nombre(liste, sous_cle, "WindowsInstaller") == Some(1),
                 },
-                texte(liste, sous_cle, "DisplayIcon"),
-            ));
+                icone: texte(liste, sous_cle, "DisplayIcon"),
+            });
         }
         unsafe { RegCloseKey(liste) };
     }
@@ -109,7 +123,7 @@ fn lancement(programme: &Programme) -> Option<(PathBuf, String)> {
 
 /// La liste pour la page, du plus gros au plus petit.
 pub fn decrire() -> Value {
-    let mut programmes: Vec<Programme> = lire().into_iter().map(|(programme, _)| programme).collect();
+    let mut programmes = visibles();
     programmes.sort_by(|a, b| b.taille_ko.cmp(&a.taille_ko).then_with(|| a.nom.to_lowercase().cmp(&b.nom.to_lowercase())));
     programmes
         .iter()
@@ -129,7 +143,7 @@ pub fn decrire() -> Value {
 /// Lance le désinstallateur d'un programme. La page ne donne que la clé du
 /// programme : la commande est relue dans la liste de Windows et revérifiée.
 pub fn desinstaller(cle: &str) -> Result<(), String> {
-    let programme = lire().into_iter().map(|(p, _)| p).find(|p| p.cle == cle).ok_or("Ce programme n'est plus dans la liste de Windows.")?;
+    let programme = visibles().into_iter().find(|p| p.cle == cle).ok_or("Ce programme n'est plus dans la liste de Windows.")?;
     let (executable, arguments) = lancement(&programme)
         .ok_or("Goulot ne sait pas lancer ce désinstallateur : passez par les Paramètres de Windows.")?;
     std::process::Command::new(executable)
@@ -139,19 +153,43 @@ pub fn desinstaller(cle: &str) -> Result<(), String> {
         .map_err(|_| "Le désinstallateur n'a pas pu être lancé.".to_string())
 }
 
+/// Un chemin lu dans la liste de Windows, sous les formes qui peuvent désigner
+/// son dossier : tel quel, variables développées, et tel que Windows le résout
+/// (noms courts `PROGRA~1` développés, liens traversés).
+fn formes(chemin: &str, variables: &[(String, String)]) -> Vec<String> {
+    let developpe = programmes::developper(chemin.trim().trim_matches('"'), variables);
+    let mut formes = vec![developpe.clone()];
+    if let Ok(reel) = std::fs::canonicalize(&developpe) {
+        let reel = reel.to_string_lossy();
+        formes.push(reel.strip_prefix(r"\\?\").unwrap_or(&reel).to_string());
+    }
+    formes
+}
+
 /// Les dossiers de programmes que plus aucun programme installé ne revendique.
 fn orphelins() -> Vec<String> {
     let installes = lire();
+    let variables: Vec<(String, String)> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "ProgramData", "LOCALAPPDATA", "APPDATA", "SystemDrive", "SystemRoot"]
+        .iter()
+        .filter_map(|nom| std::env::var(nom).ok().map(|valeur| (nom.to_string(), valeur)))
+        .collect();
     let mut chemins = Vec::new();
     let mut noms = Vec::new();
-    for (programme, icone) in &installes {
-        chemins.extend(programme.emplacement.clone());
-        if let Some((executable, _)) = programme.commande.as_deref().and_then(programmes::decouper_commande) {
-            chemins.push(executable);
+    // Toutes les entrées comptent, même masquées : un composant installé a aussi son dossier.
+    for Entree { programme, icone, .. } in &installes {
+        if let Some(emplacement) = &programme.emplacement {
+            chemins.extend(formes(emplacement, &variables));
+        }
+        if let Some(commande) = programme.commande.as_deref() {
+            let commande = programmes::developper(commande, &variables);
+            if let Some((executable, _)) = programmes::decouper_commande(&commande) {
+                chemins.extend(formes(&executable, &variables));
+            }
         }
         // L'icône : « C:\…\app.exe,0 ».
         if let Some(icone) = icone {
-            chemins.push(icone.trim_matches('"').rsplit_once(',').map_or(icone.as_str(), |(chemin, _)| chemin).trim_matches('"').to_string());
+            let sans_rang = icone.trim_matches('"').rsplit_once(',').map_or(icone.as_str(), |(chemin, _)| chemin);
+            chemins.extend(formes(sans_rang, &variables));
         }
         noms.push(programme.nom.clone());
         noms.push(programme.editeur.clone());

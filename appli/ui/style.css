@@ -80,6 +80,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round
 #alerte button { flex: none; height: 28px; padding: 0 12px; background: #7A3A42; border: 1px solid #A8525C; border-radius: 6px; color: #FFF; white-space: nowrap; }
 #alerte button:hover { background: #8E4650; }
 #alerte { display: flex; align-items: center; gap: 14px; flex: none; margin: 12px 20px 0; padding: 10px 14px; background: #3B1F24; border: 1px solid #7A3A42; border-radius: 8px; color: #FFD9DD; user-select: text; }
+#alerte-texte { flex: 1; min-width: 0; max-height: 96px; overflow-y: auto; overflow-wrap: anywhere; }
+#emplacement { flex: none; margin: 12px 20px 0; padding: 9px 14px; background: #3A2C1B; border: 1px solid #6B5233; border-radius: 8px; color: #FFD9A8; font-size: 13px; }
+#emplacement[hidden] { display: none; }
 
 .outils { flex: none; display: flex; align-items: center; gap: 12px; padding: 16px 20px 14px; }
 .recherche { position: relative; width: 286px; }
@@ -245,6 +248,11 @@ dialog::backdrop { background: rgba(6, 10, 16, 0.6); }
 .bouton.principal:hover:not(:disabled) { background: #7FD4FA; }
 .bouton.petit { width: auto; height: 26px; padding: 0 10px; font-size: 12px; background: #1F2C3B; border: 1px solid #33445A; border-radius: 5px; color: var(--texte); }
 .bouton.petit.icone { width: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+/* En attente du second clic : l'aspect change nettement, pour qu'on voie qu'il reste à confirmer. */
+.bouton.arme, .bouton.principal.arme { background: #F2A65A; border-color: #F2A65A; color: #1A1206; font-weight: 700; }
+.bouton.arme:hover:not(:disabled), .bouton.principal.arme:hover:not(:disabled) { background: #FFBD7A; }
+.bouton.petit.icone.arme { width: auto; padding: 0 10px; }
+.bouton[aria-busy="true"] { opacity: 0.55; cursor: progress; }
 .bouton.petit svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .carte-texte.large { flex: 1; min-width: 0; }
 .carte-valeur.bleu { color: var(--bleu); }

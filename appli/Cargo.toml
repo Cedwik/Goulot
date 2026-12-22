@@ -1,6 +1,6 @@
 [package]
 name = "goulot"
-version = "1.5.0"
+version = "1.5.1"
 edition = "2021"
 description = "Limite le débit de téléchargement, application par application (Windows 11)"
 publish = false

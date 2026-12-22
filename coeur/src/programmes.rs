@@ -40,6 +40,12 @@ pub fn chemin_complet(chemin: &str) -> bool {
     c.len() > 3 && c[0].is_ascii_alphabetic() && c[1] == b':' && (c[2] == b'\\' || c[2] == b'/') && !chemin.contains('"')
 }
 
+/// Programmes de Windows qui en lancent d'autres : jamais pris pour un désinstallateur.
+const INTERPRETEURS: [&str; 14] = [
+    "\\cmd.exe", "\\powershell.exe", "\\powershell_ise.exe", "\\pwsh.exe", "\\wscript.exe", "\\cscript.exe", "\\mshta.exe", "\\rundll32.exe",
+    "\\regsvr32.exe", "\\conhost.exe", "\\forfiles.exe", "\\wsl.exe", "\\bash.exe", "\\msiexec.exe",
+];
+
 /// Sépare une commande de désinstallation en programme et arguments.
 /// Refuse ce qui ne désigne pas un `.exe` par son chemin complet : Goulot ne
 /// lance ni commande relative, ni interpréteur de commandes.
@@ -50,7 +56,8 @@ pub fn decouper_commande(commande: &str) -> Option<(String, String)> {
         (&reste[..fin], reste[fin + 1..].trim())
     } else {
         // Sans guillemets : le programme va jusqu'au premier « .exe » suivi d'une espace ou de la fin.
-        let minuscules = commande.to_lowercase();
+        // Minuscules ASCII seulement : les longueurs restent celles de la commande d'origine.
+        let minuscules = commande.to_ascii_lowercase();
         let mut depart = 0;
         loop {
             let fin = depart + minuscules.get(depart..)?.find(".exe")? + 4;
@@ -61,7 +68,12 @@ pub fn decouper_commande(commande: &str) -> Option<(String, String)> {
         }
     };
     let nom = normaliser(programme);
-    let interpreteur = ["\\cmd.exe", "\\powershell.exe", "\\pwsh.exe", "\\wscript.exe", "\\cscript.exe", "\\mshta.exe", "\\rundll32.exe"].iter().any(|i| nom.ends_with(i));
+    // Ni détour (`..`), ni nom court (`POWERS~1.EXE`), ni caractère de commande.
+    let detourne = nom.split('\\').any(|m| m == ".." || m == ".") || nom.contains('~') || programme.chars().any(char::is_control);
+    if detourne {
+        return None;
+    }
+    let interpreteur = INTERPRETEURS.iter().any(|i| nom.ends_with(i));
     (chemin_complet(programme) && nom.ends_with(".exe") && !interpreteur).then(|| (programme.to_string(), arguments.to_string()))
 }
 
@@ -81,24 +93,70 @@ const JAMAIS: [&str; 22] = [
     "intel", "amd", "realtek", "microsoft", "windows", "google", "mozilla maintenance service", "programs", "temp",
 ];
 
+/// Remplace les variables de Windows (`%ProgramFiles%\\App`) par leur valeur.
+/// `variables` : noms sans les `%`, et valeurs. La casse du nom ne compte pas.
+pub fn developper(chemin: &str, variables: &[(String, String)]) -> String {
+    let mut resultat = chemin.to_string();
+    for (nom, valeur) in variables {
+        let cherche = format!("%{}%", nom.to_ascii_lowercase());
+        // Minuscules ASCII : les positions restent celles du texte d'origine.
+        while let Some(debut) = resultat.to_ascii_lowercase().find(&cherche) {
+            // Une valeur qui contient sa propre variable tournerait sans fin.
+            if valeur.to_ascii_lowercase().contains(&cherche) {
+                break;
+            }
+            resultat.replace_range(debut..debut + cherche.len(), valeur);
+        }
+    }
+    resultat
+}
+
+/// Lettres et chiffres seulement, en minuscules : « Node.js » et « nodejs » se valent.
+fn essentiel(nom: &str) -> String {
+    nom.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Initiales des mots : « Windows Subsystem for Linux » → « wsfl » et « wsl ».
+fn initiales(nom: &str) -> [String; 2] {
+    let mots: Vec<&str> = nom.split(|c: char| !c.is_alphanumeric()).filter(|m| !m.is_empty()).collect();
+    let premiere = |m: &&str| m.chars().next().into_iter().flat_map(char::to_lowercase);
+    let toutes: String = mots.iter().flat_map(premiere).collect();
+    // Sans les petits mots de liaison, que les sigles sautent.
+    let grandes: String = mots.iter().filter(|m| m.chars().count() > 3 || m.chars().next().is_some_and(char::is_uppercase)).flat_map(premiere).collect();
+    [toutes, grandes]
+}
+
 /// Parmi `dossiers` (chemins complets), ceux qu'aucun programme installé ne
 /// revendique : ni par un chemin (`chemins` : emplacements, désinstallateurs,
 /// icônes), ni par son nom ou son éditeur (`noms`).
-/// C'est une présomption : un programme sans installateur y figure aussi.
+/// C'est une présomption : un programme sans installateur y figure aussi. Dans
+/// le doute, un dossier n'est pas proposé : mieux vaut un reste oublié qu'un
+/// programme vivant montré du doigt.
 pub fn orphelins(dossiers: &[String], chemins: &[String], noms: &[String]) -> Vec<String> {
-    let chemins: Vec<String> = chemins.iter().map(|c| normaliser(c)).filter(|c| c.len() > 3).collect();
-    let noms: Vec<String> = noms.iter().map(|n| n.trim().to_lowercase()).filter(|n| n.chars().count() >= 3).collect();
+    let chemins: Vec<String> = chemins.iter().map(|c| normaliser(c.trim().trim_matches('"'))).filter(|c| c.len() > 3).collect();
+    let essentiels: Vec<String> = noms.iter().map(|n| essentiel(n)).filter(|n| n.chars().count() >= 3).collect();
+    let mots = |texte: &str| -> Vec<String> { texte.split(|c: char| !c.is_alphanumeric()).filter(|m| !m.is_empty()).map(str::to_lowercase).collect() };
+    let mots_des_noms: Vec<String> = noms.iter().flat_map(|n| mots(n)).collect();
+    let sigles: Vec<String> = noms.iter().flat_map(|n| initiales(n)).filter(|s| s.chars().count() >= 3).collect();
     let dedans = |interieur: &str, dossier: &str| interieur == dossier || interieur.strip_prefix(dossier).is_some_and(|r| r.starts_with('\\'));
     dossiers
         .iter()
         .filter(|dossier| {
             let d = normaliser(dossier);
             let nom = d.rsplit('\\').next().unwrap_or("");
+            let court = essentiel(nom);
+            // Un nom trop court (« Go », « R ») ne se rapproche de rien avec certitude : jamais proposé.
+            if court.chars().count() < 3 {
+                return false;
+            }
             let systeme = JAMAIS.iter().any(|j| nom == *j || nom.starts_with(&format!("{j} "))) || nom.starts_with("windows") || nom.starts_with("microsoft");
             let par_chemin = chemins.iter().any(|c| dedans(c, &d) || dedans(&d, c));
-            // « Razer » est revendiqué par « Razer Synapse », et inversement.
-            let par_nom = nom.chars().count() >= 3 && noms.iter().any(|n| n.contains(nom) || nom.contains(n.as_str()));
-            !(systeme || par_chemin || par_nom)
+            // « Razer » est revendiqué par « Razer Synapse », et inversement ; « nodejs » par « Node.js ».
+            let par_nom = essentiels.iter().any(|n| n.contains(&court) || court.contains(n.as_str()));
+            let par_sigle = sigles.contains(&court);
+            // « OpenSSL-Win64 » est revendiqué par « OpenSSL 3.2 (64-bit) » : même premier mot.
+            let par_mot = mots(nom).first().is_some_and(|premier| premier.chars().count() >= 4 && mots_des_noms.contains(premier));
+            !(systeme || par_chemin || par_nom || par_sigle || par_mot)
         })
         .cloned()
         .collect()
@@ -111,7 +169,7 @@ mod tests {
     #[test]
     fn la_date_de_windows_devient_lisible() {
         assert_eq!(date_lisible("20260314").as_deref(), Some("14/03/2026"));
-        for fausse in ["", "2026031", "202603145", "20261314", "20260332", "2026-03-14", "18990101", "abcdefgh"] {
+        for fausse in ["", "2026031", "202603145", "20261314", "20260332", "20260300", "20260014", "2026-03-14", "18990101", "abcdefgh"] {
             assert_eq!(date_lisible(fausse), None, "{fausse}");
         }
     }
@@ -139,9 +197,61 @@ mod tests {
             r#""C:\Program Files\Jeu\unins000.exe"#,
             r"C:\Program Files\Jeu\desinstaller.bat",
             r"C:\Program Files\Jeu\outil.exefaux",
+            r#""C:\Windows\System32\mshta.exe" x.hta"#,
+            r"C:\Program Files\PowerShell\7\pwsh.exe -c x",
+            r"C:\Windows\System32\wscript.exe x.vbs",
+            r"C:\Windows\System32\cscript.exe x.vbs",
+            r"C:\Windows\System32\conhost.exe cmd.exe /c x",
+            r"C:\Windows\System32\forfiles.exe /c calc.exe",
+            r"C:\Windows\System32\wsl.exe rm -rf /mnt/c",
+            r"C:\Windows\System32\regsvr32.exe /s /u scrobj.dll",
+            r"C:\Windows\System32\msiexec.exe /i http://exemple/x.msi",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell_ise.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\POWERS~1.EXE -c x",
+            r"C:\Jeux\..\Windows\x.exe",
+            "C:\\Jeux\\a\tb.exe",
+            r"C:relatif.exe",
+            r#"C:\Jeux\a"b.exe"#,
         ] {
             assert_eq!(decouper_commande(refusee), None, "{refusee}");
         }
+    }
+
+    #[test]
+    fn une_lettre_etrangere_ne_fait_pas_tomber_la_decoupe() {
+        // « İ » change de longueur en passant en minuscules : la découpe ne doit pas s'y perdre.
+        assert_eq!(
+            decouper_commande("C:\\Program Files\\\u{130}stanbul\\unins000.EXE /S"),
+            Some(("C:\\Program Files\\\u{130}stanbul\\unins000.EXE".into(), "/S".into()))
+        );
+        assert_eq!(decouper_commande("C:\\\u{23a}\\a.exe"), Some(("C:\\\u{23a}\\a.exe".into(), String::new())));
+        assert_eq!(decouper_commande("\u{130}\u{130}\u{130}.exe"), None);
+    }
+
+    #[test]
+    fn les_variables_de_windows_sont_developpees() {
+        let variables = vec![("ProgramFiles".to_string(), r"C:\Program Files".to_string()), ("Boucle".to_string(), "%boucle%x".to_string())];
+        assert_eq!(developper(r"%PROGRAMFILES%\App\a.exe", &variables), r"C:\Program Files\App\a.exe");
+        assert_eq!(developper(r"%programfiles%\%ProgramFiles%", &variables), r"C:\Program Files\C:\Program Files");
+        assert_eq!(developper(r"%Inconnue%\App", &variables), r"%Inconnue%\App");
+        assert_eq!(developper("%Boucle%", &variables), "%Boucle%");
+    }
+
+    #[test]
+    fn un_programme_vivant_n_est_pas_pris_pour_un_reste() {
+        let dossiers: Vec<String> =
+            ["nodejs", "WSL", "obs-studio", "OpenSSL-Win64", "Go", "R", "Killer Networking", "PCHealthCheck", "App", "Autre", "VieuxJeu", "Microsoft Office", "Windows NT", "dotnet"]
+                .iter()
+                .map(|nom| format!(r"C:\Program Files\{nom}"))
+                .collect();
+        let noms: Vec<String> =
+            ["Node.js", "Windows Subsystem for Linux", "OBS Studio", "OpenSSL 3.2 (64-bit)", "Killer Networking Software", "Windows PC Health Check"].iter().map(|s| s.to_string()).collect();
+        // Un chemin entre guillemets revendique aussi son dossier.
+        let chemins = vec![r#""C:\Program Files\App\app.exe""#.to_string()];
+        assert_eq!(orphelins(&dossiers, &chemins, &noms), [r"C:\Program Files\Autre", r"C:\Program Files\VieuxJeu"]);
+        // Un nom plus court que le dossier le revendique, et un nom de moins de trois lettres jamais.
+        assert!(orphelins(&[r"C:\Program Files\Razer Synapse".to_string()], &[], &["Razer".to_string()]).is_empty());
+        assert_eq!(orphelins(&[r"C:\Program Files\Razer Synapse".to_string()], &[], &["Ra".to_string()]).len(), 1);
     }
 
     #[test]

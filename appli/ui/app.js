@@ -47,10 +47,18 @@ function pluriel(n, un, plusieurs) {
 
 // ---------- petits outils d'affichage ----------
 
+/**
+ * Un nom venu du PC, rendu sûr à afficher : les caractères qui inversent le sens
+ * de lecture (un « .exe » déguisé en « .pdf ») sont remplacés par un signe visible.
+ */
+function net(texte) {
+  return String(texte).replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g, '\uFFFD');
+}
+
 function creer(balise, classe, texte) {
   const e = document.createElement(balise);
   if (classe) e.className = classe;
-  if (texte !== undefined) e.textContent = texte;
+  if (texte !== undefined) e.textContent = net(texte);
   return e;
 }
 
@@ -286,6 +294,13 @@ function dessinerReglages() {
   service.disabled = !pc;
   service.setAttribute('aria-checked', String(!!pc && pc.en_service));
   element('demarrage').setAttribute('aria-checked', String(etat.demarrage));
+  // Hors de « Program Files », le lancement avec Windows est refusé : la page dit pourquoi.
+  const ailleurs = etat.emplacement_sur === false;
+  element('demarrage').disabled = ailleurs && !etat.demarrage;
+  element('demarrage-note').textContent = ailleurs
+    ? 'Indisponible : installez le dossier de Goulot dans « C:\\Program Files ». Ailleurs, un autre programme pourrait prendre sa place.'
+    : 'Démarre réduit près de l\'horloge';
+  element('emplacement').hidden = !ailleurs;
   for (const b of document.querySelectorAll('[data-unite]')) {
     b.setAttribute('aria-pressed', String((b.dataset.unite === 'mbit') === etat.en_mbit));
   }
@@ -307,20 +322,46 @@ function dessinerPied() {
       + '/' + date.getFullYear() + ' à ' + deux(date.getHours()) + ':' + deux(date.getMinutes());
 }
 
-function alerter(message) {
-  const texte = String(message || '');
+// Deux sortes de messages : l'état du moteur, redit à chaque rafraîchissement, et le
+// refus d'une action, qui reste affiché jusqu'à ce qu'on le ferme ou qu'un autre le remplace.
+let erreurMoteur = '';
+let erreurAction = '';
+const MOTEUR_ARRETE = 'Le moteur de Goulot s\'est arrêté.';
+
+function montrerAlerte() {
+  const texte = erreurAction || erreurMoteur;
   element('alerte').hidden = !texte;
-  element('alerte-texte').textContent = texte;
+  element('alerte-texte').textContent = net(texte);
   // Moteur arrêté et relance automatique impossible : un bouton la propose.
-  element('relancer').hidden = !texte.includes('Le moteur de Goulot s\'est arrêté.');
+  element('relancer').hidden = !texte.includes(MOTEUR_ARRETE);
+  element('alerte-fermer').hidden = !erreurAction;
 }
+
+/** Le refus d'une action : affiché jusqu'à sa fermeture. Un message vide l'efface. */
+function alerter(message) {
+  erreurAction = String(message || '');
+  montrerAlerte();
+}
+
+/** L'état du moteur : remplacé à chaque rafraîchissement. */
+function alerterMoteur(message) {
+  erreurMoteur = String(message || '');
+  // Le moteur répond de nouveau : un message qui disait le contraire n'a plus lieu d'être.
+  if (!erreurMoteur && erreurAction.includes(MOTEUR_ARRETE)) erreurAction = '';
+  montrerAlerte();
+}
+
+element('alerte-fermer').addEventListener('click', () => alerter(''));
 
 element('relancer').addEventListener('click', async () => {
   element('relancer').disabled = true;
   element('alerte-texte').textContent = 'Relance du moteur…';
   try {
     await invoquer('relancer');
+    alerter('');
     await rafraichir(false);
+    // Ce que l'onglet Disque affichait venait de l'ancien moteur.
+    if (moduleActif === 'disque') ouvrirDisque();
   } catch (e) {
     alerter(e);
   }
@@ -328,7 +369,7 @@ element('relancer').addEventListener('click', async () => {
 });
 
 function dessiner() {
-  alerter(etat.erreur);
+  alerterMoteur(etat.erreur);
   dessinerResume();
   dessinerListe();
   dessinerReglages();
@@ -341,7 +382,7 @@ async function rafraichir(mesure) {
   try {
     etat = await invoquer('etat');
   } catch (e) {
-    alerter('Goulot ne répond pas : ' + e);
+    alerterMoteur('Goulot ne répond pas : ' + e);
     return;
   }
   if (mesure) {
@@ -357,6 +398,7 @@ async function rafraichir(mesure) {
 async function demander(commande, parametres) {
   try {
     await invoquer(commande, parametres);
+    alerter('');
   } catch (e) {
     alerter(String(e));
   }
@@ -487,6 +529,9 @@ const MODULES = {
 };
 
 function choisirModule(nom) {
+  // Changer d'onglet annule une confirmation en attente et referme un refus déjà lu.
+  if (typeof desarmer === 'function') desarmer();
+  alerter('');
   moduleActif = nom;
   for (const bouton of document.querySelectorAll('[data-module]')) {
     bouton.setAttribute('aria-current', bouton.dataset.module === nom ? 'page' : 'false');

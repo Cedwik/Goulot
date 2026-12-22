@@ -63,6 +63,8 @@ struct Interne {
     /// Dernière erreur du pilote, affichée en haut de la fenêtre.
     erreur: Option<String>,
     lance_avec_windows: bool,
+    /// Goulot est rangé dans « Program Files » : seul cas où la tâche du moteur est permise.
+    emplacement_sur: bool,
     /// Compteurs du dernier calcul des débits, et les lignes obtenues.
     avant: Option<(Cumuls, Instant)>,
     lignes: Vec<Ligne>,
@@ -330,6 +332,7 @@ impl Interne {
             "erreur": i.erreur,
             "en_mbit": i.reglages.en_mbit,
             "demarrage": i.lance_avec_windows,
+            "emplacement_sur": i.emplacement_sur,
             "premier_plan": i.reglages.premier_plan,
             "bandeau": bandeau,
             "bandeau_visible": i.reglages.bandeau_visible,
@@ -405,11 +408,10 @@ pub fn principal(dossier: &Path) {
             return;
         }
     };
-    // Tâche de lancement posée par une version d'avant la 1.1 : elle ouvrait la
-    // fenêtre en administrateur. Elle est refaite sous sa nouvelle forme.
-    if demarrage::ancienne() {
-        let _ = demarrage::regler(true);
-    }
+    // Hors de « Program Files », une tâche lancée avec les droits administrateur
+    // serait une porte ouverte : elle est retirée, et la page dit pourquoi.
+    let emplacement_sur = demarrage::emplacement_sur();
+    demarrage::retirer_les_taches_risquees(emplacement_sur);
     let chemin = dossier.join("reglages.json");
     let reglages = lire_reglages(&chemin);
     let memoire = Arc::new(Memoire::default());
@@ -423,6 +425,7 @@ pub fn principal(dossier: &Path) {
         chemin,
         erreur: None,
         lance_avec_windows: demarrage::actif(),
+        emplacement_sur,
         avant: None,
         lignes: Vec::new(),
         icones: HashMap::new(),
@@ -449,8 +452,13 @@ pub fn principal(dossier: &Path) {
     });
     if let Ok(mut canal) = serveur.attendre() {
         jointe.store(true, Ordering::SeqCst);
-        while let Ok(Some(ligne)) = canal.lire(liaison::DEMANDE_MAX) {
-            let reponse = Demande::lire(&ligne).and_then(|demande| interne.traiter(demande));
+        loop {
+            let reponse = match canal.lire(liaison::DEMANDE_MAX) {
+                Ok(Some(ligne)) => Demande::lire(&ligne).and_then(|demande| interne.traiter(demande)),
+                // Une demande trop longue est refusée, sans arrêter le moteur ni lâcher les limites.
+                Err(erreur) if erreur.kind() == std::io::ErrorKind::InvalidInput => Err("Demande trop longue.".to_string()),
+                Ok(None) | Err(_) => break,
+            };
             if canal.ecrire(&liaison::ecrire_reponse(&reponse)).is_err() {
                 break;
             }

@@ -33,15 +33,31 @@ impl Bilan {
 }
 
 /// Assez vieux pour partir ? Sans âge demandé, tout l'est. Une date illisible
-/// ou dans le futur fait garder le fichier.
+/// ou dans le futur fait garder le fichier. C'est la plus récente des dates de
+/// création et de modification qui compte : un fichier tout juste extrait d'une
+/// archive porte une vieille date de modification, mais il vient d'arriver.
 fn assez_vieux(meta: &fs::Metadata, age: Option<Duration>, maintenant: SystemTime) -> bool {
-    match age {
-        None => true,
-        Some(age) => meta.modified().ok().and_then(|date| maintenant.duration_since(date).ok()).is_some_and(|ecoule| ecoule >= age),
-    }
+    let Some(age) = age else { return true };
+    let Ok(modifie) = meta.modified() else { return false };
+    // La date de création n'existe pas sur tous les systèmes de fichiers.
+    let date = meta.created().map_or(modifie, |cree| cree.max(modifie));
+    maintenant.duration_since(date).is_ok_and(|ecoule| ecoule >= age)
+}
+
+/// Le dossier de départ est-il sûr à parcourir ? Il doit être désigné par son
+/// chemin complet, à deux noms au moins de la racine (jamais un lecteur entier
+/// ni un dossier de premier niveau), et ne pas être lui-même un lien.
+fn depart_sur(dossier: &Path) -> bool {
+    use std::path::Component;
+    let noms = dossier.components().filter(|c| matches!(c, Component::Normal(_))).count();
+    let sans_detour = dossier.components().all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
+    dossier.is_absolute() && sans_detour && noms >= 2 && fs::symlink_metadata(dossier).is_ok_and(|meta| meta.is_dir() && !est_un_lien(&meta))
 }
 
 fn parcourir(dossier: &Path, age: Option<Duration>, maintenant: SystemTime, profondeur: usize, sur: &mut dyn FnMut(&Path, u64) -> bool, bilan: &mut Bilan, effacer: bool) {
+    if profondeur == 0 && !depart_sur(dossier) {
+        return;
+    }
     let Ok(lecture) = fs::read_dir(dossier) else { return };
     for entree in lecture.flatten() {
         let Ok(meta) = entree.metadata() else { continue };
@@ -72,8 +88,12 @@ fn parcourir(dossier: &Path, age: Option<Duration>, maintenant: SystemTime, prof
 
 /// Ce que pèse le contenu d'un dossier ; `age` : seulement les fichiers au moins aussi vieux.
 pub fn mesurer(dossier: &Path, age: Option<Duration>) -> Bilan {
+    passage(dossier, age, SystemTime::now(), false)
+}
+
+fn passage(dossier: &Path, age: Option<Duration>, maintenant: SystemTime, effacer: bool) -> Bilan {
     let mut bilan = Bilan::default();
-    parcourir(dossier, age, SystemTime::now(), 0, &mut |_, _| true, &mut bilan, false);
+    parcourir(dossier, age, maintenant, 0, &mut |_, _| true, &mut bilan, effacer);
     bilan
 }
 
@@ -87,13 +107,11 @@ pub fn plus_gros(dossier: &Path, age: Option<Duration>, combien: usize) -> Vec<(
         SystemTime::now(),
         0,
         &mut |chemin, taille| {
-            // On ne garde que les plus gros au fur et à mesure.
-            if trouves.len() < combien * 4 || trouves.last().is_some_and(|(_, plus_petit)| taille > *plus_petit) {
-                trouves.push((chemin.to_string_lossy().into_owned(), taille));
-                if trouves.len() >= combien * 8 {
-                    trouves.sort_by_key(|trouve| std::cmp::Reverse(trouve.1));
-                    trouves.truncate(combien);
-                }
+            // Tout est gardé, puis élagué de temps en temps : la mémoire reste bornée.
+            trouves.push((chemin.to_string_lossy().into_owned(), taille));
+            if trouves.len() >= combien.saturating_mul(8).max(64) {
+                trouves.sort_by_key(|trouve| std::cmp::Reverse(trouve.1));
+                trouves.truncate(combien);
             }
             true
         },
@@ -107,9 +125,7 @@ pub fn plus_gros(dossier: &Path, age: Option<Duration>, combien: usize) -> Vec<(
 
 /// Efface le contenu d'un dossier, pas le dossier lui-même.
 pub fn vider(dossier: &Path, age: Option<Duration>) -> Bilan {
-    let mut bilan = Bilan::default();
-    parcourir(dossier, age, SystemTime::now(), 0, &mut |_, _| true, &mut bilan, true);
-    bilan
+    passage(dossier, age, SystemTime::now(), true)
 }
 
 #[cfg(test)]
@@ -124,10 +140,9 @@ mod tests {
         dossier
     }
 
-    /// Recule la date d'un fichier de tant de secondes.
-    fn vieillir(chemin: &Path, secondes: u64) {
-        let fichier = File::options().write(true).open(chemin).unwrap();
-        fichier.set_modified(SystemTime::now() - Duration::from_secs(secondes)).unwrap();
+    /// Pose la date de modification d'un fichier.
+    fn dater(chemin: &Path, date: SystemTime) {
+        File::options().write(true).open(chemin).unwrap().set_modified(date).unwrap();
     }
 
     #[test]
@@ -153,16 +168,64 @@ mod tests {
         create_dir_all(racine.join("en-cours")).unwrap();
         write(racine.join("vieux.tmp"), vec![0u8; 40]).unwrap();
         write(racine.join("recent.tmp"), vec![0u8; 60]).unwrap();
+        write(racine.join("futur.tmp"), vec![0u8; 9]).unwrap();
         write(racine.join("en-cours/installe.tmp"), vec![0u8; 5]).unwrap();
-        vieillir(&racine.join("vieux.tmp"), 3 * 24 * 3600);
-        let un_jour = Some(Duration::from_secs(24 * 3600));
-        assert_eq!(mesurer(&racine, un_jour), Bilan { fichiers: 1, octets: 40, refus: 0 });
-        assert_eq!(vider(&racine, un_jour).fichiers, 1);
+        // L'essai se place deux jours plus tard : « vieux » a alors deux jours,
+        // les autres ont été touchés depuis, et « futur » porte une date à venir.
+        let jour = Duration::from_secs(24 * 3600);
+        let plus_tard = SystemTime::now() + 2 * jour;
+        dater(&racine.join("recent.tmp"), plus_tard - Duration::from_secs(3600));
+        dater(&racine.join("en-cours/installe.tmp"), plus_tard - Duration::from_secs(60));
+        dater(&racine.join("futur.tmp"), plus_tard + 10 * jour);
+        assert_eq!(passage(&racine, Some(jour), plus_tard, false), Bilan { fichiers: 1, octets: 40, refus: 0 });
+        assert_eq!(passage(&racine, Some(jour), plus_tard, true).fichiers, 1);
         assert!(!racine.join("vieux.tmp").exists());
-        assert!(racine.join("recent.tmp").exists());
+        assert!(racine.join("recent.tmp").exists() && racine.join("futur.tmp").exists());
         // Le dossier d'un programme en cours de travail n'est pas retiré.
         assert!(racine.join("en-cours/installe.tmp").exists());
         let _ = fs::remove_dir_all(&racine);
+    }
+
+    #[test]
+    fn un_fichier_tout_juste_pose_reste_meme_avec_une_vieille_date() {
+        // Extrait d'une archive à l'instant : sa date de modification est ancienne, pas sa création.
+        let racine = dossier_d_essai("extrait");
+        write(racine.join("extrait.tmp"), vec![0u8; 12]).unwrap();
+        dater(&racine.join("extrait.tmp"), SystemTime::now() - Duration::from_secs(3 * 24 * 3600));
+        let un_jour = Some(Duration::from_secs(24 * 3600));
+        // Là où le disque ne note pas la date de création, seule la modification compte.
+        let attendu = if fs::metadata(racine.join("extrait.tmp")).unwrap().created().is_ok() { 0 } else { 1 };
+        assert_eq!(mesurer(&racine, un_jour).fichiers, attendu);
+        let _ = fs::remove_dir_all(&racine);
+    }
+
+    #[test]
+    fn un_depart_douteux_n_est_pas_parcouru() {
+        // Ni chemin relatif, ni racine, ni dossier de premier niveau : rien n'est lu, rien n'est effacé.
+        for douteux in ["", ".", "relatif/dossier", "/", "/tmp", "/tmp/../tmp/x"] {
+            assert!(!depart_sur(Path::new(douteux)), "{douteux}");
+            assert_eq!(mesurer(Path::new(douteux), None), Bilan::default(), "{douteux}");
+        }
+        let racine = dossier_d_essai("depart");
+        assert!(depart_sur(&racine));
+        write(racine.join("fichier.tmp"), b"x").unwrap();
+        assert!(!depart_sur(&racine.join("fichier.tmp")));
+        let _ = fs::remove_dir_all(&racine);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn un_dossier_de_depart_qui_est_un_lien_n_est_pas_suivi() {
+        let hote = dossier_d_essai("hote");
+        let precieux = dossier_d_essai("cible");
+        write(precieux.join("document.txt"), vec![0u8; 77]).unwrap();
+        std::os::unix::fs::symlink(&precieux, hote.join("temp")).unwrap();
+        assert_eq!(mesurer(&hote.join("temp"), None), Bilan::default());
+        assert_eq!(vider(&hote.join("temp"), None), Bilan::default());
+        assert!(plus_gros(&hote.join("temp"), None, 5).is_empty());
+        assert!(precieux.join("document.txt").exists());
+        let _ = fs::remove_dir_all(&hote);
+        let _ = fs::remove_dir_all(&precieux);
     }
 
     #[cfg(unix)]
@@ -212,6 +275,12 @@ mod tests {
         assert_eq!(noms, [("d.tmp", 5000), ("b.tmp", 500)]);
         // Lister n'efface rien.
         assert_eq!(mesurer(&racine, None).fichiers, 4);
+        // Au-delà de quelques centaines de fichiers, les plus gros restent les bons.
+        for rang in 0..700u64 {
+            write(racine.join(format!("n{rang}.tmp")), vec![0u8; ((rang * 37) % 691) as usize]).unwrap();
+        }
+        let tailles: Vec<u64> = plus_gros(&racine, None, 3).iter().map(|(_, taille)| *taille).collect();
+        assert_eq!(tailles, [5000, 690, 689]);
         let absent = racine.join("absent");
         assert_eq!(mesurer(&absent, None), Bilan::default());
         assert_eq!(vider(&absent, None), Bilan::default());

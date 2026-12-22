@@ -100,6 +100,10 @@ impl Lien {
     /// arrêté (panne, pilote graphique mis à jour, arrêt forcé), il est relancé
     /// sans rien demander quand c'est possible, et la demande est redite.
     fn demander(&self, demande: Demande) -> Result<Value, String> {
+        // Le moteur refuserait une demande plus longue : autant ne pas l'envoyer.
+        if demande.ecrire().len() >= liaison::DEMANDE_MAX {
+            return Err("Ce dossier est trop profond pour que Goulot y entre.".to_string());
+        }
         let mut canal = self.canal.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ligne) = Self::echanger(&mut canal, &demande) {
             return liaison::lire_reponse(&ligne);
@@ -789,17 +793,20 @@ fn essai(dossier: &Path, arguments: &[String]) -> i32 {
 /// automatique, vérifie qu'elle existe, la retire, vérifie qu'elle a disparu.
 fn essai_demarrage(arguments: &[String]) -> i32 {
     let [rapport] = arguments else { return 2 };
+    let sur = demarrage::emplacement_sur();
     let avant = demarrage::actif();
     let creation = demarrage::regler(true);
     let presente = demarrage::actif();
     let retrait = demarrage::regler(false);
     let absente = !demarrage::actif();
     let texte = format!(
-        "tâche présente avant : {avant}\r\ncréation : {creation:?}\r\nprésente après création : {presente}\r\n\
+        "emplacement sûr : {sur}\r\ntâche présente avant : {avant}\r\ncréation : {creation:?}\r\nprésente après création : {presente}\r\n\
          retrait : {retrait:?}\r\nabsente après retrait : {absente}"
     );
     let _ = std::fs::write(rapport, texte);
-    if creation.is_ok() && presente && retrait.is_ok() && absente { 0 } else { 1 }
+    // Dans « Program Files » : la tâche se crée puis se retire. Ailleurs : elle est refusée.
+    let conforme = if sur { creation.is_ok() && presente && retrait.is_ok() && absente } else { creation.is_err() && !presente && absente };
+    if conforme { 0 } else { 1 }
 }
 
 /// `goulot.exe --essai-liaison <programme.exe> <Ko/s> <secondes> <rapport.txt>`

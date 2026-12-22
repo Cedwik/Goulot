@@ -8,8 +8,11 @@ use std::io::{self, BufRead, Read};
 
 use serde_json::{json, Value};
 
-/// Plus longue demande acceptée par le moteur, en octets.
-pub const DEMANDE_MAX: usize = 4096;
+/// Plus longue demande acceptée par le moteur, en octets. La plus longue demande
+/// honnête désigne un dossier par `NOMS_MAX` noms de 255 octets.
+pub const DEMANDE_MAX: usize = 32 * 1024;
+/// Au-delà, une ligne trop longue n'est même plus lue jusqu'au bout : le canal est fermé.
+const LIGNE_PERDUE_MAX: u64 = 1 << 20;
 /// Plus longue réponse acceptée par la fenêtre, en octets.
 pub const REPONSE_MAX: usize = 1 << 20;
 
@@ -169,14 +172,35 @@ pub fn lire_reponse(ligne: &str) -> Result<Value, String> {
 }
 
 /// Lit une ligne d'au plus `maxi` octets. `None` : l'autre bout a fermé le canal.
-/// Une ligne trop longue, coupée ou mal encodée est une erreur.
+/// Une ligne coupée ou mal encodée est une erreur. Une ligne trop longue est
+/// lue jusqu'à sa fin puis signalée par `InvalidInput` : le canal reste utilisable.
 pub fn lire_ligne(lecteur: &mut impl BufRead, maxi: usize) -> io::Result<Option<String>> {
     let mut octets = Vec::new();
     if lecteur.by_ref().take(maxi as u64 + 1).read_until(b'\n', &mut octets)? == 0 {
         return Ok(None);
     }
     if octets.pop() != Some(b'\n') {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "ligne trop longue ou coupée"));
+        if octets.len() < maxi {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "ligne coupée"));
+        }
+        // Le reste de la ligne est jeté, sans le garder en mémoire.
+        let mut reste = lecteur.by_ref().take(LIGNE_PERDUE_MAX);
+        let mut fin = false;
+        while !fin {
+            let disponible = reste.fill_buf()?;
+            if disponible.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "ligne démesurée ou coupée"));
+            }
+            let pris = match disponible.iter().position(|o| *o == b'\n') {
+                Some(position) => {
+                    fin = true;
+                    position + 1
+                }
+                None => disponible.len(),
+            };
+            reste.consume(pris);
+        }
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ligne trop longue"));
     }
     String::from_utf8(octets)
         .map(Some)
@@ -279,6 +303,27 @@ mod tests {
         // Canal fermé au milieu d'une ligne, ou octets qui ne sont pas du texte.
         assert!(lire_ligne(&mut io::Cursor::new(b"coupe".to_vec()), 10).is_err());
         assert!(lire_ligne(&mut io::Cursor::new(vec![0xff, b'\n']), 10).is_err());
+    }
+
+    #[test]
+    fn une_ligne_trop_longue_est_jetee_sans_couper_le_canal() {
+        let mut flux = io::Cursor::new(format!("{}\nsuivante\n", "x".repeat(50_000)).into_bytes());
+        assert_eq!(lire_ligne(&mut flux, 100).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        // La demande suivante est lue normalement.
+        assert_eq!(lire_ligne(&mut flux, 100).unwrap(), Some("suivante".to_string()));
+        // Coupée avant la borne, ou démesurée : le canal n'est plus fiable.
+        assert_eq!(lire_ligne(&mut io::Cursor::new(b"coupe".to_vec()), 100).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(lire_ligne(&mut io::Cursor::new(vec![b'x'; 500]), 100).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let demesuree = vec![b'x'; (LIGNE_PERDUE_MAX as usize) + 5000];
+        assert_eq!(lire_ligne(&mut io::Cursor::new(demesuree), 100).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn le_dossier_le_plus_profond_tient_dans_une_demande() {
+        let profond = Demande::Disque { noms: vec!["é".repeat(127); NOMS_MAX] };
+        let ligne = profond.ecrire();
+        assert!(ligne.len() < DEMANDE_MAX, "{}", ligne.len());
+        assert_eq!(Demande::lire(&ligne), Ok(profond));
     }
 
     #[test]

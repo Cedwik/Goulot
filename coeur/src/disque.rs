@@ -166,9 +166,44 @@ pub fn normaliser(chemin: &str) -> String {
     chemin.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
+/// Comme `normaliser`, mais en passant par les majuscules : Windows tient « ı »
+/// (i sans point) pour un « I » et « ſ » pour un « S ». Sert aux comparaisons de sûreté.
+fn plier(chemin: &str) -> String {
+    normaliser(&chemin.to_uppercase())
+}
+
+/// Un nom que Windows lit exactement comme il est écrit. Refuse le point ou
+/// l'espace en bout (Windows les ignore), les noms courts (`PROGRA~1`), les flux
+/// (`fichier:flux`), les jokers et les caractères de commande.
+fn nom_franc(nom: &str) -> bool {
+    let court = nom.as_bytes().windows(2).any(|paire| paire[0] == b'~' && paire[1].is_ascii_digit());
+    !nom.is_empty()
+        && nom != "."
+        && nom != ".."
+        && !nom.ends_with('.')
+        && !nom.ends_with(' ')
+        && !nom.starts_with(' ')
+        && !court
+        && !nom.chars().any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+}
+
 /// `chemin` est-il `dossier` lui-même ou quelque chose qu'il contient ?
 fn dans(chemin: &str, dossier: &str) -> bool {
     !dossier.is_empty() && (chemin == dossier || chemin.strip_prefix(dossier).is_some_and(|reste| reste.starts_with('\\')))
+}
+
+/// `programme` (chemin complet de `goulot.exe`) est-il rangé dans l'un des
+/// dossiers `proteges` (les « Program Files » de ce PC) ? Seuls les
+/// administrateurs peuvent y écrire : c'est ce qui permet de confier à Goulot
+/// une tâche lancée avec leurs droits. Toute écriture douteuse du chemin est refusée.
+pub fn installe_dans(programme: &str, proteges: &[String]) -> bool {
+    let p = plier(programme);
+    let franc = |chemin: &str| chemin.split('\\').skip(1).all(nom_franc) && chemin.as_bytes().get(1) == Some(&b':');
+    franc(&p)
+        && proteges.iter().map(|protege| plier(protege)).any(|protege| {
+            // Le dossier protégé doit lui-même être un vrai dossier d'un lecteur, pas une racine.
+            franc(&protege) && protege.split('\\').count() >= 2 && p != protege && dans(&p, &protege)
+        })
 }
 
 /// Les dossiers qui situent un élément : celui de Windows et le profil de l'utilisateur.
@@ -262,26 +297,46 @@ impl Reperes {
     /// Goulot peut-il proposer d'envoyer cet élément à la Corbeille ?
     /// Seulement ce qui appartient à l'utilisateur : son profil hors données des
     /// programmes, et les autres lecteurs hors dossiers de Windows. Jamais une racine.
+    ///
+    /// La décision se prend sur le texte du chemin : toute écriture que Windows
+    /// lirait autrement qu'elle n'est écrite (point ou espace final, nom court
+    /// `PROGRA~1`, flux `fichier:flux`, joker) est donc refusée d'office.
     pub fn supprimable(&self, chemin: &str) -> bool {
-        let c = normaliser(chemin);
+        let c = plier(chemin);
         let morceaux: Vec<&str> = c.split('\\').collect();
         // Un lecteur (`d:`) puis au moins un nom ; rien de relatif, pas de partage réseau.
-        let lecteur_valide = morceaux.first().is_some_and(|l| l.len() == 2 && l.ends_with(':') && l.as_bytes()[0].is_ascii_alphabetic());
-        if !lecteur_valide || morceaux.len() < 2 || morceaux.iter().any(|m| m.is_empty() || *m == "." || *m == "..") {
+        let lecteur_valide = |l: &str| l.len() == 2 && l.ends_with(':') && l.as_bytes()[0].is_ascii_alphabetic();
+        if !morceaux.first().is_some_and(|l| lecteur_valide(l)) || morceaux.len() < 2 || !morceaux[1..].iter().all(|m| nom_franc(m)) {
             return false;
         }
-        if morceaux.iter().any(|m| matches!(*m, "$recycle.bin" | "system volume information" | "windowsapps")) {
+        if morceaux.iter().any(|m| matches!(*m, "system volume information" | "windowsapps") || m.starts_with('$')) {
             return false;
         }
-        if morceaux[0] == self.lecteur_systeme() {
-            // Sur le lecteur de Windows : seulement à l'intérieur d'un dossier du profil.
-            let Some(reste) = c.strip_prefix(&self.profil).and_then(|r| r.strip_prefix('\\')) else { return false };
+        // Le profil : un lecteur et au moins deux noms (`c:\users\cedric`), sinon il ne désigne rien de sûr.
+        let profil = plier(&self.profil);
+        let profil_valide = {
+            let p: Vec<&str> = profil.split('\\').collect();
+            p.len() >= 3 && lecteur_valide(p[0]) && p[1..].iter().all(|m| nom_franc(m))
+        };
+        if profil_valide && dans(&c, &profil) {
+            // Dans le profil, quel que soit son lecteur : jamais les données des programmes.
+            let Some(reste) = c.strip_prefix(&profil).and_then(|r| r.strip_prefix('\\')) else { return false };
             let premier = reste.split('\\').next().unwrap_or("");
             let interdit = matches!(premier, "appdata" | "application data" | "local settings") || premier.starts_with("ntuser");
             // Les dossiers eux-mêmes (Documents, Downloads…) restent ; on jette ce qu'ils contiennent.
             return !interdit && reste.contains('\\');
         }
-        !matches!(morceaux[1], "windows" | "program files" | "program files (x86)" | "programdata" | "users" | "pagefile.sys" | "hiberfil.sys" | "swapfile.sys")
+        if morceaux[0] == self.lecteur_systeme() || self.lecteur_systeme().is_empty() {
+            // Sur le lecteur de Windows, rien hors du profil.
+            return false;
+        }
+        let premier = morceaux[1];
+        let de_windows = matches!(
+            premier,
+            "windows" | "windows.old" | "program files" | "program files (x86)" | "programdata" | "users" | "documents and settings" | "recovery" | "boot" | "efi" | "config.msi" | "msocache" | "perflogs" | "bootmgr" | "bootnxt"
+        ) || premier.ends_with(".sys")
+            || premier.starts_with("dumpstack");
+        !de_windows
     }
 
     /// Le contenu d'un dossier, prêt pour la page. `chemin` : le chemin complet du dossier.
@@ -487,9 +542,106 @@ mod tests {
             "\\\\serveur\\partage\\x",
             "Downloads\\jeu.iso",
             "",
+            // Chaque interdit du profil, à une profondeur où seule sa règle le retient.
+            "C:\\Users\\Cedric\\Application Data\\x",
+            "C:\\Users\\Cedric\\Local Settings\\Temp\\x",
+            "C:\\Users\\Cedric\\ntuser.dat.LOG1\\x",
+            "C:\\Users\\Cedric\\Videos\\WindowsApps\\x",
+            // Chaque interdit des autres lecteurs.
+            "D:\\Program Files\\App",
+            "D:\\Program Files (x86)\\App",
+            "D:\\ProgramData\\x",
+            "D:\\Users\\Autre\\x",
+            "D:\\Windows.old\\x",
+            "D:\\Recovery",
+            "D:\\pagefile.sys",
+            "D:\\hiberfil.sys",
+            "D:\\swapfile.sys",
+            "D:\\DumpStack.log.tmp",
+            "D:\\$WinREAgent",
+            "E:\\Windows\\System32",
         ] {
             assert!(!r.supprimable(non), "{non}");
         }
+    }
+
+    #[test]
+    fn une_ecriture_que_windows_lirait_autrement_est_refusee() {
+        let r = reperes();
+        for non in [
+            "C:\\Users\\Cedric\\AppData.\\Roaming\\Mozilla",
+            "C:\\Users\\Cedric\\AppData \\Local\\Temp",
+            "C:\\Users\\Cedric\\APPLIC~1\\Microsoft",
+            "C:\\Users\\Cedric\\AppData::$INDEX_ALLOCATION\\Local",
+            "C:\\Users\\Cedric\\Documents\\*",
+            "C:\\Users\\Cedric\\Documents\\note?.txt",
+            "C:\\Users\\Cedric\\Documents\\a\u{0}b",
+            "C:\\Users\\Cedric\\Documents\\a\nb",
+            "D:\\Windows.",
+            "D:\\Windows ",
+            "D:\\PROGRA~1\\App",
+            "D:\\pagefile.sys::$DATA",
+            "D:\\$RECYCLE.BIN.\\S-1-5",
+            "D:\\ ",
+            "D:\\Films\\..",
+            "D:\\Films\\.\\x",
+            // Windows tient « ı » pour un I et « ſ » pour un S.
+            "D:\\W\u{131}ndows\\System32",
+            "D:\\U\u{17f}ers\\x",
+            "D:\\Films\\\"x\"",
+        ] {
+            assert!(!r.supprimable(non), "{non:?}");
+        }
+        // Un point ou un tilde au milieu d'un nom reste un nom ordinaire.
+        assert!(r.supprimable("D:\\Films\\vacances.2026\\clip~final.mp4"));
+    }
+
+    #[test]
+    fn goulot_n_est_en_lieu_sur_que_dans_les_dossiers_proteges() {
+        let proteges = vec!["C:\\Program Files".to_string(), "C:\\Program Files (x86)".to_string()];
+        for oui in ["C:\\Program Files\\Goulot\\goulot.exe", "c:/program files (x86)/Outils/Goulot/goulot.exe", "C:\\Program Files\\goulot.exe"] {
+            assert!(installe_dans(oui, &proteges), "{oui}");
+        }
+        for non in [
+            "C:\\Users\\Cedric\\Downloads\\Goulot\\goulot.exe",
+            "C:\\Users\\Cedric\\Desktop\\goulot.exe",
+            "D:\\Program Files\\Goulot\\goulot.exe",
+            "C:\\Program Files",
+            "C:\\Program Files 2\\Goulot\\goulot.exe",
+            "C:\\Program Files\\..\\Users\\Cedric\\goulot.exe",
+            "C:\\Program Files.\\Goulot\\goulot.exe",
+            "C:\\PROGRA~1\\Goulot\\goulot.exe",
+            "\\\\serveur\\Program Files\\goulot.exe",
+            "goulot.exe",
+            "",
+        ] {
+            assert!(!installe_dans(non, &proteges), "{non}");
+        }
+        // Sans dossier protégé connu, ou avec une racine pour dossier protégé : jamais sûr.
+        assert!(!installe_dans("C:\\Program Files\\Goulot\\goulot.exe", &[]));
+        assert!(!installe_dans("C:\\Goulot\\goulot.exe", &["C:\\".to_string(), "C:".to_string(), String::new()]));
+    }
+
+    #[test]
+    fn la_regle_du_profil_suit_le_profil_ou_qu_il_soit() {
+        let ailleurs = Reperes::nouveau("C:\\Windows", "D:\\Profils\\Cedric");
+        assert!(ailleurs.supprimable("D:\\Profils\\Cedric\\Videos\\x.mp4"));
+        for non in ["D:\\Profils\\Cedric\\AppData\\Roaming\\x", "D:\\Profils\\Cedric\\NTUSER.DAT", "D:\\Profils\\Cedric\\Videos", "C:\\Users\\Cedric\\Videos\\x"] {
+            assert!(!ailleurs.supprimable(non), "{non}");
+        }
+        let sur_users = Reperes::nouveau("C:\\Windows", "D:\\Users\\Cedric");
+        assert!(sur_users.supprimable("D:\\Users\\Cedric\\Videos\\x.mp4"));
+        assert!(!sur_users.supprimable("D:\\Users\\Autre\\Videos\\x.mp4"));
+        // Un profil qui ne désigne rien de précis n'ouvre rien sur le lecteur de Windows.
+        for profil in ["", "C:", "C:\\", "C:\\Users", "Users\\Cedric", "C:\\Users\\Cedric."] {
+            let r = Reperes::nouveau("C:\\Windows", profil);
+            for non in ["C:\\Windows\\System32", "C:\\Program Files\\Goulot\\goulot.exe", "C:\\Users\\Cedric\\Videos\\x", "C:\\Users\\x\\y"] {
+                assert!(!r.supprimable(non), "{profil:?} {non}");
+            }
+            assert!(r.supprimable("D:\\Films"), "{profil:?}");
+        }
+        // Sans dossier de Windows connu, rien ne part.
+        assert!(!Reperes::nouveau("", "C:\\Users\\Cedric").supprimable("D:\\Films"));
     }
 
     #[test]

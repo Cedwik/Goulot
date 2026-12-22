@@ -25,6 +25,9 @@
   window.__appels = [];
   const invoke = async (commande, p) => {
     window.__appels.push([commande, p]);
+    // Pour les contrôles : une commande peut être ralentie (`__lenteurs`) ou mise en échec (`__echecs`).
+    if (window.__lenteurs && window.__lenteurs[commande]) await new Promise((suite) => setTimeout(suite, window.__lenteurs[commande]));
+    if (window.__echecs && window.__echecs[commande]) throw window.__echecs[commande];
     // Moteur arrêté : toute demande échoue, jusqu'à ce que « relancer » aboutisse.
     if (commande === 'relancer') {
       if (window.__relanceRefusee) throw 'Le moteur de Goulot s\u2019est arrêté. Goulot a besoin des droits administrateur pour son moteur.'.replace('\u2019', "'");
@@ -39,7 +42,7 @@
         const vague = 0.75 + 0.25 * Math.sin(tour / 2 + nom.length);
         return { nom, recu: Math.round(recu * vague), envoye: Math.round(envoye * vague), ko: l ? l.ko : null, en_service: l ? l.en_service : false };
       }).sort((a, b) => (b.recu + b.envoye) - (a.recu + a.envoye) || a.nom.localeCompare(b.nom));
-      return { version: '1.0.0', construction: '5', date: '2026-12-18T19:40:00Z', erreur: window.__erreur || null, en_mbit: enMbit, demarrage, pc, lignes,
+      return { version: '1.0.0', construction: '5', date: '2026-12-18T19:40:00Z', erreur: window.__erreur || null, en_mbit: enMbit, demarrage, emplacement_sur: !window.__ailleurs, pc, lignes,
         premier_plan: premierPlan, bandeau: bandeau.map((b) => [...b]), bandeau_visible: bandeauVisible, processeur_watts: puissance };
     }
     if (commande === 'limiter') {
@@ -56,7 +59,7 @@
     if (commande === 'disque') {
       const GO = 2 ** 30, MO = 2 ** 20;
       const enCours = disque.debut !== null && Date.now() - disque.debut < 1800;
-      if (disque.debut !== null && !enCours) { disque.analyse = true; disque.debut = null; }
+      if (disque.debut !== null && !enCours) { disque.analyse = true; disque.debut = null; disque.date = Date.now() - 120000; }
       const f = (nom, taille, extra) => ({ nom, taille, dossier: false, fichiers: 1, ouvrable: false, nature: null, ton: 'neutre', supprimable: false, ...extra });
       const d = (nom, taille, extra) => ({ nom, taille, dossier: true, fichiers: 1200, ouvrable: true, nature: null, ton: 'neutre', supprimable: false, ...extra });
       const arbre = {
@@ -74,7 +77,7 @@
       const chemin = [disque.lecteur, ...p.noms].join('\\');
       return { lecteurs: [{ lecteur: 'C:', total: 1820 * GO, libre: 400 * GO, systeme: true }, { lecteur: 'D:', total: 3640 * GO, libre: 2900 * GO, systeme: false }],
         lecteur: disque.lecteur, en_cours: enCours, fichiers_vus: enCours ? 412345 : disque.analyse ? 1873204 : 0, octets_vus: enCours ? 300 * GO : disque.analyse ? 1420 * GO : 0,
-        analyse: disque.analyse, duree: disque.analyse ? 14.2 : null, date: disque.analyse ? Date.now() - 120000 : null, noms: p.noms,
+        analyse: disque.analyse, duree: disque.analyse ? 14.2 : null, date: disque.analyse ? disque.date : null, noms: p.noms,
         dossier: enfants ? { chemin, taille: enfants.reduce((s, e) => s + e.taille, 0), fichiers: 99, autres: p.noms.length === 2 ? 37 : 0, taille_autres: p.noms.length === 2 ? 2 * GO : 0,
           illisibles: p.noms.length === 0 ? 2 : 0, enfants: enfants.map((e) => ({ ...e, chemin: chemin + '\\' + e.nom })) } : null };
     }

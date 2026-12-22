@@ -237,7 +237,7 @@ async function rafraichirMemoire(toutDeSuite) {
   try {
     recu = await invoquer('memoire', { courbes: avecCourbes });
   } catch (e) {
-    alerter('Goulot ne répond pas : ' + e);
+    alerterMoteur('Goulot ne répond pas : ' + e);
     return;
   }
   if (avecCourbes) {

@@ -88,13 +88,25 @@ jobs:
           if ($apres -lt 1000000) { throw "le débit n'est pas revenu après l'arrêt" }
           exit 0
 
-      - name: Essai du lancement avec Windows (tâche créée puis retirée)
+      - name: Lancement avec Windows (refusé hors de Program Files, accepté dedans)
         run: |
-          $essai = Start-Process -FilePath paquet\Goulot\goulot.exe -PassThru `
-            -ArgumentList "--essai-demarrage", "$PWD\demarrage.txt"
-          $essai.WaitForExit(60000) | Out-Null
-          Get-Content demarrage.txt -Encoding utf8
-          if ($essai.ExitCode -ne 0) { throw "la tâche de lancement n'a pas pu être créée puis retirée" }
+          function Essayer($exe, $attendu) {
+            Remove-Item demarrage.txt -ErrorAction SilentlyContinue
+            $essai = Start-Process -FilePath $exe -PassThru -ArgumentList "--essai-demarrage", "$PWD\demarrage.txt"
+            $essai.WaitForExit(60000) | Out-Null
+            Get-Content demarrage.txt -Encoding utf8
+            if ($essai.ExitCode -ne 0) { throw "lancement avec Windows : comportement inattendu depuis $exe" }
+            if (-not (Select-String -Path demarrage.txt -Pattern "emplacement sûr : $attendu" -Encoding utf8 -Quiet)) {
+              throw "l'emplacement $exe aurait dû être jugé sûr : $attendu"
+            }
+          }
+          # Dézippé n'importe où : la tâche lancée avec les droits administrateur est refusée.
+          Essayer "$PWD\paquet\Goulot\goulot.exe" "false"
+          if (schtasks /Query /TN "Goulot moteur" 2>$null) { throw "une tâche a été créée hors de Program Files" }
+          # Installé dans Program Files : elle est créée, puis retirée.
+          Copy-Item paquet\Goulot "$env:ProgramFiles\Goulot" -Recurse -Force
+          Essayer "$env:ProgramFiles\Goulot\goulot.exe" "true"
+          exit 0
 
       - name: Séparation des droits (un Goulot sans droits administrateur commande le moteur)
         timeout-minutes: 10
@@ -276,6 +288,7 @@ jobs:
           Stop-Process -Id $goulot.Id -Force
           Start-Sleep -Seconds 3
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
+          Remove-Item "$env:ProgramFiles\Goulot" -Recurse -Force -ErrorAction SilentlyContinue
           exit 0
 
       - name: Le bandeau seul, Goulot rangé près de l'horloge (capture d'écran)
@@ -309,11 +322,13 @@ jobs:
           Stop-Process -Id $goulot.Id -Force
           Start-Sleep -Seconds 3
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
+          Remove-Item "$env:ProgramFiles\Goulot" -Recurse -Force -ErrorAction SilentlyContinue
           exit 0
 
       - name: Le moteur arrêté de force est relancé tout seul (sans demande de droits)
         run: |
-          $exe = "$PWD\paquet\Goulot\goulot.exe"
+          # Depuis Program Files : ailleurs, le moteur retire lui-même sa tâche.
+          $exe = "$env:ProgramFiles\Goulot\goulot.exe"
           # La tâche que crée « Lancer Goulot avec Windows » : c'est par elle que le moteur revient.
           schtasks /Create /TN "Goulot moteur" /TR "`"$exe`" --moteur" /SC ONLOGON /RL HIGHEST /F | Out-Null
           $moteurs = { Get-CimInstance Win32_Process -Filter "Name='goulot.exe'" | Where-Object { $_.CommandLine -like "*--moteur*" } }
@@ -348,6 +363,7 @@ jobs:
           Stop-Process -Id $goulot.Id -Force
           Start-Sleep -Seconds 3
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
+          Remove-Item "$env:ProgramFiles\Goulot" -Recurse -Force -ErrorAction SilentlyContinue
           exit 0
 
       - name: Publication
@@ -361,6 +377,8 @@ jobs:
           Remove-Item paquet\Goulot\donnees -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem paquet\Goulot | Format-Table Name, Length
           Compress-Archive -Path paquet\Goulot -DestinationPath "Goulot-$version.zip"
+          $empreinte = (Get-FileHash "Goulot-$version.zip" -Algorithm SHA256).Hash.ToLower()
+          "SHA-256 : $empreinte"
           $fichiers = @("Goulot-$version.zip")
           foreach ($apercu in "apercu-principale.png", "apercu-memoire.png", "apercu-annonce.png", "apercu-bandeau.png", "apercu-rouverte.png") {
             if (Test-Path $apercu) { $fichiers += $apercu }
@@ -368,4 +386,4 @@ jobs:
           gh release create "v$version-construction-$numero" @fichiers `
             --target "${{ github.sha }}" `
             --title "Goulot $version (construction n° $numero)" `
-            --notes "Dézipper, puis lancer goulot.exe (voir LISEZMOI.txt dans le dossier)."
+            --notes "Dézipper, placer le dossier Goulot dans C:\Program Files, puis lancer goulot.exe (voir LISEZMOI.txt dans le dossier). Ailleurs, Goulot fonctionne mais refuse de se lancer avec Windows : un autre programme pourrait y remplacer ses fichiers.`n`nEmpreinte SHA-256 du zip : $empreinte"
