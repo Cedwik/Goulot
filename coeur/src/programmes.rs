@@ -93,6 +93,22 @@ const JAMAIS: [&str; 22] = [
     "intel", "amd", "realtek", "microsoft", "windows", "google", "mozilla maintenance service", "programs", "temp",
 ];
 
+/// La description d'une tâche planifiée (sortie de `schtasks /Query /XML`)
+/// désigne-t-elle bien ce `programme` ? Sert à repérer une tâche restée sur
+/// l'ancien dossier après un déplacement de Goulot. La comparaison ne retient que
+/// les lettres et chiffres sans accent : elle ne dépend ainsi ni de l'encodage de
+/// la sortie (16 bits ou page de codes), ni des guillemets, ni des `&amp;`.
+pub fn tache_vise(description: &[u8], programme: &str) -> bool {
+    let retenus = |octets: &mut dyn Iterator<Item = u8>| -> Vec<u8> { octets.filter(u8::is_ascii_alphanumeric).map(|o| o.to_ascii_lowercase()).collect() };
+    // « amp » vient de l'écriture XML de « & ».
+    let texte = retenus(&mut description.iter().copied());
+    let cherche = retenus(&mut programme.replace('&', "amp").bytes());
+    // `<Command>C:\…\goulot.exe` devient « commandc…goulotexe » une fois les signes retirés.
+    // Ce qui suit n'est pas regardé : selon les cas, Windows y range aussi les arguments.
+    let attendu = [b"command".as_slice(), &cherche].concat();
+    !cherche.is_empty() && texte.windows(attendu.len()).any(|fenetre| fenetre == attendu)
+}
+
 /// Remplace les variables de Windows (`%ProgramFiles%\\App`) par leur valeur.
 /// `variables` : noms sans les `%`, et valeurs. La casse du nom ne compte pas.
 pub fn developper(chemin: &str, variables: &[(String, String)]) -> String {
@@ -226,6 +242,26 @@ mod tests {
         );
         assert_eq!(decouper_commande("C:\\\u{23a}\\a.exe"), Some(("C:\\\u{23a}\\a.exe".into(), String::new())));
         assert_eq!(decouper_commande("\u{130}\u{130}\u{130}.exe"), None);
+    }
+
+    #[test]
+    fn une_tache_restee_sur_l_ancien_dossier_se_reconnait() {
+        let xml = |commande: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task><Actions Context=\"Author\"><Exec><Command>{commande}</Command><Arguments>--moteur</Arguments></Exec></Actions></Task>");
+        let ici = r"C:\Program Files\Goulot\goulot.exe";
+        assert!(tache_vise(xml(r#""C:\Program Files\Goulot\goulot.exe""#).as_bytes(), ici));
+        assert!(tache_vise(xml(r"c:\program files\goulot\GOULOT.EXE").as_bytes(), ici));
+        assert!(tache_vise(xml(r#""C:\Program Files\Goulot\goulot.exe" --moteur"#).as_bytes(), ici));
+        // Sortie en 16 bits : les mêmes lettres, séparées par des zéros.
+        let seize: Vec<u8> = xml(r#""C:\Program Files\Goulot\goulot.exe""#).encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(tache_vise(&seize, ici));
+        // Un « & » du chemin est écrit « &amp; » dans la description.
+        assert!(tache_vise(xml(r"D:\R&amp;D\Goulot\goulot.exe").as_bytes(), r"D:\R&D\Goulot\goulot.exe"));
+        // L'ancien dossier, un dossier voisin, ou un chemin plus long : ce n'est pas celui-ci.
+        for ailleurs in [r"C:\Users\Cedric\Downloads\Goulot\goulot.exe", r"C:\Program Files\Goulot2\goulot.exe", r"C:\Program Files\Goulot\autre.exe", r"X:\C\Program Files\Goulot\goulot.exe", ""] {
+            assert!(!tache_vise(xml(ailleurs).as_bytes(), ici), "{ailleurs}");
+        }
+        assert!(!tache_vise(b"ERREUR : le fichier est introuvable", ici));
+        assert!(!tache_vise(xml(ici).as_bytes(), ""));
     }
 
     #[test]

@@ -42,7 +42,7 @@
         const vague = 0.75 + 0.25 * Math.sin(tour / 2 + nom.length);
         return { nom, recu: Math.round(recu * vague), envoye: Math.round(envoye * vague), ko: l ? l.ko : null, en_service: l ? l.en_service : false };
       }).sort((a, b) => (b.recu + b.envoye) - (a.recu + a.envoye) || a.nom.localeCompare(b.nom));
-      return { version: '1.0.0', construction: '5', date: '2026-12-18T19:40:00Z', erreur: window.__erreur || null, en_mbit: enMbit, demarrage, emplacement_sur: !window.__ailleurs, pc, lignes,
+      return { version: '1.0.0', construction: '5', date: '2026-12-18T19:40:00Z', erreur: window.__erreur || null, en_mbit: enMbit, demarrage, emplacement_sur: !window.__ailleurs, lancement_retire: !!window.__deplace, pc, lignes,
         premier_plan: premierPlan, bandeau: bandeau.map((b) => [...b]), bandeau_visible: bandeauVisible, processeur_watts: puissance };
     }
     if (commande === 'limiter') {

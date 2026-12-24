@@ -195,7 +195,7 @@ fn joindre(patient: bool) -> Result<Canal, String> {
     tuyau::joindre_pendant(Duration::from_secs(15)).map_err(|erreur| {
         format!(
             "Le moteur de Goulot n'a pas pu être joint. Vérifiez que goulot.exe, WinDivert.dll et \
-             WinDivert64.sys sont dans le même dossier, puis relancez Goulot.\n\nDétail : {erreur}"
+             WinDivert64.sys sont dans le même dossier, puis relancez Goulot en acceptant la demande de Windows.\n\nDétail : {erreur}"
         )
     })
 }
@@ -797,15 +797,18 @@ fn essai_demarrage(arguments: &[String]) -> i32 {
     let avant = demarrage::actif();
     let creation = demarrage::regler(true);
     let presente = demarrage::actif();
+    // La tâche créée doit être reconnue comme visant ce programme, sinon elle serait retirée au prochain lancement.
+    let visee = demarrage::moteur_vise_ce_programme();
     let retrait = demarrage::regler(false);
     let absente = !demarrage::actif();
     let texte = format!(
         "emplacement sûr : {sur}\r\ntâche présente avant : {avant}\r\ncréation : {creation:?}\r\nprésente après création : {presente}\r\n\
+         vise ce programme : {visee:?}\r\n\
          retrait : {retrait:?}\r\nabsente après retrait : {absente}"
     );
     let _ = std::fs::write(rapport, texte);
     // Dans « Program Files » : la tâche se crée puis se retire. Ailleurs : elle est refusée.
-    let conforme = if sur { creation.is_ok() && presente && retrait.is_ok() && absente } else { creation.is_err() && !presente && absente };
+    let conforme = if sur { creation.is_ok() && presente && visee == Some(true) && retrait.is_ok() && absente } else { creation.is_err() && !presente && visee.is_none() && absente };
     if conforme { 0 } else { 1 }
 }
 

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use goulot_coeur::disque::installe_dans;
+use goulot_coeur::programmes;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, CSIDL_PROGRAM_FILES, CSIDL_PROGRAM_FILESX86};
 
@@ -49,6 +50,26 @@ pub fn actif() -> bool {
     existe(TACHE) && existe(TACHE_MOTEUR)
 }
 
+/// La tâche lance-t-elle bien ce `goulot.exe`-ci ? `None` : pas de tâche à ce nom.
+/// `Some(false)` : elle vise un autre dossier, celui d'avant un déplacement de Goulot.
+fn vise_ce_programme(tache: &str) -> Option<bool> {
+    let sortie = Command::new(outil()?)
+        .args(["/Query", "/TN", tache, "/XML"])
+        .creation_flags(SANS_FENETRE)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|sortie| sortie.status.success())?;
+    let programme = std::env::current_exe().ok()?;
+    Some(programmes::tache_vise(&sortie.stdout, &programme.to_string_lossy()))
+}
+
+/// La tâche du moteur existe et vise ce programme : contrôle pour les essais.
+pub fn moteur_vise_ce_programme() -> Option<bool> {
+    vise_ce_programme(TACHE_MOTEUR)
+}
+
 /// Les dossiers « Program Files » de ce PC, demandés à Windows lui-même : les
 /// variables d'environnement, qu'un autre programme peut changer, ne sont pas crues.
 fn dossiers_proteges() -> Vec<String> {
@@ -73,11 +94,14 @@ pub fn emplacement_sur() -> bool {
 }
 
 /// Retire les tâches qui n'ont plus lieu d'être. Hors d'un emplacement sûr :
-/// toutes. Et toujours celle d'une version d'avant la 1.1, restée seule, qui
-/// ouvrait la fenêtre en administrateur. `true` : quelque chose a été retiré.
+/// toutes. Celles qui visent un autre dossier (Goulot a été déplacé) : elles ne
+/// lanceraient plus rien, ou autre chose que ce Goulot. Et toujours celle d'une
+/// version d'avant la 1.1, restée seule, qui ouvrait la fenêtre en administrateur.
+/// `true` : quelque chose a été retiré.
 pub fn retirer_les_taches_risquees(emplacement_sur: bool) -> bool {
     let (fenetre, moteur) = (existe(TACHE), existe(TACHE_MOTEUR));
-    let risquees = (!emplacement_sur && (fenetre || moteur)) || (fenetre && !moteur);
+    let deplacees = vise_ce_programme(TACHE) == Some(false) || vise_ce_programme(TACHE_MOTEUR) == Some(false);
+    let risquees = (!emplacement_sur && (fenetre || moteur)) || (fenetre && !moteur) || deplacees;
     if risquees {
         lancer(&["/Delete", "/TN", TACHE, "/F"]);
         lancer(&["/Delete", "/TN", TACHE_MOTEUR, "/F"]);
@@ -86,10 +110,12 @@ pub fn retirer_les_taches_risquees(emplacement_sur: bool) -> bool {
 }
 
 /// Lance le moteur par sa tâche planifiée, donc sans demande de droits.
-/// `false` : la tâche n'existe pas (lancement avec Windows non activé).
+/// `false` : la tâche n'existe pas (lancement avec Windows non activé), ou elle
+/// vise un autre dossier que celui-ci (Goulot a été déplacé) : la lancer ne
+/// démarrerait pas ce moteur.
 pub fn lancer_moteur() -> bool {
     // « /I » : tout de suite, même sur batterie.
-    lancer(&["/Run", "/I", "/TN", TACHE_MOTEUR])
+    vise_ce_programme(TACHE_MOTEUR) == Some(true) && lancer(&["/Run", "/I", "/TN", TACHE_MOTEUR])
 }
 
 pub fn regler(actif: bool) -> Result<(), String> {

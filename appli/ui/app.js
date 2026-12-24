@@ -300,7 +300,12 @@ function dessinerReglages() {
   element('demarrage-note').textContent = ailleurs
     ? 'Indisponible : installez le dossier de Goulot dans « C:\\Program Files ». Ailleurs, un autre programme pourrait prendre sa place.'
     : 'Démarre réduit près de l\'horloge';
-  element('emplacement').hidden = !ailleurs;
+  // Goulot a changé de dossier : ses tâches de lancement visaient l'ancien, le moteur les a retirées.
+  const deplace = !ailleurs && etat.lancement_retire === true && !etat.demarrage;
+  element('emplacement').hidden = !ailleurs && !deplace;
+  element('emplacement').textContent = deplace
+    ? 'Goulot a changé de dossier : « Lancer Goulot avec Windows » visait l\'ancien et a été désactivé. Réactivez-le dans les réglages (roue dentée).'
+    : 'Goulot n\'est pas installé dans « C:\\Program Files ». Il fonctionne, mais un autre programme pourrait remplacer ses fichiers : déplacez son dossier dans « C:\\Program Files » dès que possible.';
   for (const b of document.querySelectorAll('[data-unite]')) {
     b.setAttribute('aria-pressed', String((b.dataset.unite === 'mbit') === etat.en_mbit));
   }

@@ -12,6 +12,9 @@ visible avec les valeurs de votre choix, et une **fiche complète** par programm
 2. Dézipper `Goulot-x.y.z.zip` et déplacer le dossier `Goulot` dans `C:\Program Files\`.
    Ailleurs (Bureau, Téléchargements…), Goulot fonctionne mais l'affiche en haut de sa fenêtre et
    refuse de se lancer avec Windows (voir « Sécurité »).
+   Si vous déplacez le dossier plus tard, quittez Goulot d'abord ; au lancement suivant, Windows
+   redemande les droits une fois, et « Lancer Goulot avec Windows », qui visait l'ancien dossier,
+   est à réactiver dans les réglages (Goulot l'affiche).
 3. Lancer `goulot.exe` et accepter la demande de droits administrateur : elle concerne le seul
    moteur de Goulot, pas sa fenêtre (voir « Sécurité »).
 

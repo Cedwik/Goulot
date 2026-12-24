@@ -323,6 +323,32 @@ jobs:
           if (Get-Process goulot -ErrorAction SilentlyContinue) { throw "le moteur n'a pas suivi la fenêtre à l'arrêt" }
           exit 0
 
+      - name: Goulot déplacé (une tâche restée sur l'ancien dossier n'empêche pas de démarrer)
+        run: |
+          $exe = "$env:ProgramFiles\Goulot\goulot.exe"
+          # Comme après un déplacement : la tâche vise un dossier qui n'existe plus.
+          schtasks /Create /TN "Goulot moteur" /TR "`"C:\Ancien dossier\Goulot\goulot.exe`" --moteur" /SC ONLOGON /RL HIGHEST /F | Out-Null
+          $moteurs = { Get-CimInstance Win32_Process -Filter "Name='goulot.exe'" | Where-Object { $_.CommandLine -like "*--moteur*" } }
+          $goulot = Start-Process -FilePath $exe -PassThru -ArgumentList "--reduit"
+          $moteur = $null
+          foreach ($essai in 1..40) {
+            Start-Sleep -Seconds 1
+            $moteur = & $moteurs
+            if ($moteur) { break }
+          }
+          Start-Sleep -Seconds 4
+          $restee = [bool](schtasks /Query /TN "Goulot moteur" 2>$null)
+          schtasks /Delete /TN "Goulot moteur" /F 2>$null | Out-Null
+          Stop-Process -Id $goulot.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 4
+          Get-Process goulot -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $moteur) { throw "avec une tâche périmée, le moteur n'a pas démarré" }
+          "moteur démarré malgré la tâche périmée, après $essai s : $($moteur.CommandLine)"
+          if ($moteur.CommandLine -notlike "*Program Files\Goulot*") { throw "ce n'est pas le moteur du nouveau dossier" }
+          if ($restee) { throw "la tâche périmée n'a pas été retirée par le moteur" }
+          "tâche périmée retirée par le moteur"
+          exit 0
+
       - name: Le moteur arrêté de force est relancé tout seul (sans demande de droits)
         run: |
           # Depuis Program Files : ailleurs, le moteur retire lui-même sa tâche.

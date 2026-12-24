@@ -65,6 +65,8 @@ struct Interne {
     lance_avec_windows: bool,
     /// Goulot est rangé dans « Program Files » : seul cas où la tâche du moteur est permise.
     emplacement_sur: bool,
+    /// Au démarrage, ce moteur a retiré des tâches de lancement devenues risquées ou périmées.
+    lancement_retire: bool,
     /// Compteurs du dernier calcul des débits, et les lignes obtenues.
     avant: Option<(Cumuls, Instant)>,
     lignes: Vec<Ligne>,
@@ -121,6 +123,8 @@ impl Interne {
             Demande::Demarrage { actif } => {
                 let resultat = demarrage::regler(actif);
                 self.lance_avec_windows = demarrage::actif();
+                // Le réglage vient d'être refait par l'utilisateur : l'avis n'a plus lieu d'être.
+                self.lancement_retire = false;
                 resultat?;
             }
             Demande::Icone { nom } => return Ok(self.icone(&nom).map_or(Value::Null, Value::String)),
@@ -333,6 +337,7 @@ impl Interne {
             "en_mbit": i.reglages.en_mbit,
             "demarrage": i.lance_avec_windows,
             "emplacement_sur": i.emplacement_sur,
+            "lancement_retire": i.lancement_retire,
             "premier_plan": i.reglages.premier_plan,
             "bandeau": bandeau,
             "bandeau_visible": i.reglages.bandeau_visible,
@@ -410,8 +415,9 @@ pub fn principal(dossier: &Path) {
     };
     // Hors de « Program Files », une tâche lancée avec les droits administrateur
     // serait une porte ouverte : elle est retirée, et la page dit pourquoi.
+    // De même pour des tâches restées sur l'ancien dossier après un déplacement.
     let emplacement_sur = demarrage::emplacement_sur();
-    demarrage::retirer_les_taches_risquees(emplacement_sur);
+    let lancement_retire = demarrage::retirer_les_taches_risquees(emplacement_sur);
     let chemin = dossier.join("reglages.json");
     let reglages = lire_reglages(&chemin);
     let memoire = Arc::new(Memoire::default());
@@ -426,6 +432,7 @@ pub fn principal(dossier: &Path) {
         erreur: None,
         lance_avec_windows: demarrage::actif(),
         emplacement_sur,
+        lancement_retire,
         avant: None,
         lignes: Vec::new(),
         icones: HashMap::new(),
